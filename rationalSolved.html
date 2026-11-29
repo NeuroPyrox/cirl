@@ -33,6 +33,12 @@
     const canvas = document.querySelector("#maze");
     const size = 30;
     const maxSteps = 2 * size * size;
+    const ACTION = Object.freeze({
+      UP: 0,
+      RIGHT: 1,
+      DOWN: 2,
+      LEFT: 3
+    });
 
     const coordinatesOf = (cell) => {
       if (!Number.isInteger(cell)) {
@@ -63,6 +69,97 @@
       }
 
       return y * size + x;
+    };
+
+    const isActionLegal = (maze, position, action) => {
+      const { x, y } = coordinatesOf(position);
+
+      switch (action) {
+        case ACTION.UP:
+          return y > 0 && maze.horizontalWalls[y][x] === false;
+        case ACTION.RIGHT:
+          return x < size - 1 && maze.verticalWalls[y][x + 1] === false;
+        case ACTION.DOWN:
+          return y < size - 1 && maze.horizontalWalls[y + 1][x] === false;
+        case ACTION.LEFT:
+          return x > 0 && maze.verticalWalls[y][x] === false;
+        default:
+          throw new TypeError("action must be UP, RIGHT, DOWN, or LEFT");
+      }
+    };
+
+    const getLegalActions = (maze, position) => [
+      isActionLegal(maze, position, ACTION.UP),
+      isActionLegal(maze, position, ACTION.RIGHT),
+      isActionLegal(maze, position, ACTION.DOWN),
+      isActionLegal(maze, position, ACTION.LEFT)
+    ];
+
+    const move = (maze, position, action) => {
+      if (!isActionLegal(maze, position, action)) {
+        throw new RangeError(`action ${action} is not legal from cell ${position}`);
+      }
+
+      const { x, y } = coordinatesOf(position);
+      switch (action) {
+        case ACTION.UP:
+          return cellAt(x, y - 1);
+        case ACTION.RIGHT:
+          return cellAt(x + 1, y);
+        case ACTION.DOWN:
+          return cellAt(x, y + 1);
+        case ACTION.LEFT:
+          return cellAt(x - 1, y);
+      }
+    };
+
+    const validateWallGrid = (walls, rowCount, columnCount, name) => {
+      if (!Array.isArray(walls) || walls.length !== rowCount) {
+        throw new TypeError(`${name} must contain ${rowCount} rows`);
+      }
+
+      walls.forEach((row, rowIndex) => {
+        if (!Array.isArray(row) || row.length !== columnCount) {
+          throw new TypeError(
+            `${name}[${rowIndex}] must contain ${columnCount} walls`
+          );
+        }
+        if (row.some((wall) => typeof wall !== "boolean")) {
+          throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+        }
+      });
+    };
+
+    const validateConfig = (config) => {
+      if (config === null || typeof config !== "object" || Array.isArray(config)) {
+        throw new TypeError("config must be an object");
+      }
+
+      const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
+      if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
+        throw new TypeError("config.maze must be an object");
+      }
+      if (maze.size !== size) {
+        throw new RangeError(`config.maze.size must be ${size}`);
+      }
+
+      validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
+      validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
+      coordinatesOf(start);
+      coordinatesOf(goal);
+
+      if (!Number.isInteger(maxSteps)) {
+        throw new TypeError("config.maxSteps must be an integer");
+      }
+      if (maxSteps <= 0) {
+        throw new RangeError("config.maxSteps must be greater than 0");
+      }
+      if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
+        throw new TypeError("config.stepReward must be a finite number");
+      }
+      if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
+        throw new TypeError("config.goalReward must be a finite number");
+      }
     };
 
     const {maze, drawMaze}= (function() {
@@ -186,90 +283,362 @@
       return {maze, drawMaze};
     })();
 
-    const runCoordinateTests = () => {
-      const assert = (condition, message) => {
-        if (!condition) {
-          throw new Error(message);
-        }
-      };
-
-      const assertThrows = (callback, ErrorType, message) => {
-        try {
-          callback();
-        } catch (error) {
-          if (error instanceof ErrorType) {
-            return;
-          }
-          throw error;
-        }
+    const assertTest = (condition, message) => {
+      if (!condition) {
         throw new Error(message);
-      };
-
-      const cornerCases = [
-        [0, { x: 0, y: 0 }],
-        [size - 1, { x: size - 1, y: 0 }],
-        [size, { x: 0, y: 1 }],
-        [size * size - 1, { x: size - 1, y: size - 1 }]
-      ];
-
-      cornerCases.forEach(([cell, expected]) => {
-        const actual = coordinatesOf(cell);
-        assert(
-          actual.x === expected.x && actual.y === expected.y,
-          `coordinatesOf(${cell}) returned incorrect coordinates`
-        );
-        assert(
-          cellAt(expected.x, expected.y) === cell,
-          `cellAt(${expected.x}, ${expected.y}) returned an incorrect cell`
-        );
-      });
-
-      for (let cell = 0; cell < size * size; cell += 1) {
-        const { x, y } = coordinatesOf(cell);
-        assert(cellAt(x, y) === cell, `Cell ${cell} did not round-trip`);
       }
+    };
 
-      [1.5, NaN, Infinity, "1"].forEach((cell) =>
-        assertThrows(
-          () => coordinatesOf(cell),
-          TypeError,
-          `coordinatesOf(${cell}) should reject non-integer input`
-        )
-      );
-      [-1, size * size].forEach((cell) =>
-        assertThrows(
-          () => coordinatesOf(cell),
-          RangeError,
-          `coordinatesOf(${cell}) should reject out-of-range input`
-        )
-      );
-      assertThrows(
-        () => cellAt(1.5, 0),
-        TypeError,
-        "cellAt should reject a non-integer x coordinate"
-      );
-      assertThrows(
-        () => cellAt(0, NaN),
-        TypeError,
-        "cellAt should reject a non-integer y coordinate"
-      );
-      [[-1, 0], [size, 0], [0, -1], [0, size]].forEach(([x, y]) =>
-        assertThrows(
-          () => cellAt(x, y),
-          RangeError,
-          `cellAt(${x}, ${y}) should reject out-of-range coordinates`
-        )
-      );
-
-      return "Coordinate tests passed: all 900 cells, boundaries, and invalid inputs.";
+    const assertThrows = (callback, ErrorType, message) => {
+      try {
+        callback();
+      } catch (error) {
+        if (error instanceof ErrorType) {
+          return;
+        }
+        throw error;
+      }
+      throw new Error(message);
     };
 
     window.addEventListener("load", () => {
       const status = document.querySelector("#test-status");
       try {
-        status.textContent = runCoordinateTests();
+        const coordinateTestResult = (() => {
+          const cornerCases = [
+            [0, { x: 0, y: 0 }],
+            [size - 1, { x: size - 1, y: 0 }],
+            [size, { x: 0, y: 1 }],
+            [size * size - 1, { x: size - 1, y: size - 1 }]
+          ];
+
+          cornerCases.forEach(([cell, expected]) => {
+            const actual = coordinatesOf(cell);
+            assertTest(
+              actual.x === expected.x && actual.y === expected.y,
+              `coordinatesOf(${cell}) returned incorrect coordinates`
+            );
+            assertTest(
+              cellAt(expected.x, expected.y) === cell,
+              `cellAt(${expected.x}, ${expected.y}) returned an incorrect cell`
+            );
+          });
+
+          for (let cell = 0; cell < size * size; cell += 1) {
+            const { x, y } = coordinatesOf(cell);
+            assertTest(cellAt(x, y) === cell, `Cell ${cell} did not round-trip`);
+          }
+
+          [1.5, NaN, Infinity, "1"].forEach((cell) =>
+            assertThrows(
+              () => coordinatesOf(cell),
+              TypeError,
+              `coordinatesOf(${cell}) should reject non-integer input`
+            )
+          );
+          [-1, size * size].forEach((cell) =>
+            assertThrows(
+              () => coordinatesOf(cell),
+              RangeError,
+              `coordinatesOf(${cell}) should reject out-of-range input`
+            )
+          );
+          assertThrows(
+            () => cellAt(1.5, 0),
+            TypeError,
+            "cellAt should reject a non-integer x coordinate"
+          );
+          assertThrows(
+            () => cellAt(0, NaN),
+            TypeError,
+            "cellAt should reject a non-integer y coordinate"
+          );
+          [[-1, 0], [size, 0], [0, -1], [0, size]].forEach(([x, y]) =>
+            assertThrows(
+              () => cellAt(x, y),
+              RangeError,
+              `cellAt(${x}, ${y}) should reject out-of-range coordinates`
+            )
+          );
+
+          return "Coordinate tests passed for all 900 cells.";
+        })();
+
+        const configTestResult = (() => {
+          const validConfig = {
+            maze,
+            start: 0,
+            goal: size * size - 1,
+            maxSteps,
+            stepReward: -1,
+            goalReward: 100
+          };
+
+          assertTest(
+            validateConfig(validConfig) === undefined,
+            "validateConfig should accept a valid configuration"
+          );
+          assertThrows(
+            () => validateConfig(null),
+            TypeError,
+            "validateConfig should reject a non-object config"
+          );
+          assertThrows(
+            () =>
+              validateConfig({
+                ...validConfig,
+                maze: { ...maze, size: size - 1 }
+              }),
+            RangeError,
+            "validateConfig should reject a maze with the wrong size"
+          );
+          assertThrows(
+            () =>
+              validateConfig({
+                ...validConfig,
+                maze: { ...maze, horizontalWalls: [] }
+              }),
+            TypeError,
+            "validateConfig should reject a horizontal wall grid with wrong dimensions"
+          );
+          assertThrows(
+            () =>
+              validateConfig({
+                ...validConfig,
+                maze: {
+                  ...maze,
+                  verticalWalls: maze.verticalWalls.slice(0, size - 1)
+                }
+              }),
+            TypeError,
+            "validateConfig should reject a vertical wall grid with wrong dimensions"
+          );
+          const invalidWallMaze = {
+            ...maze,
+            horizontalWalls: maze.horizontalWalls.map((row) => row.slice())
+          };
+          invalidWallMaze.horizontalWalls[0][0] = 1;
+          assertThrows(
+            () => validateConfig({ ...validConfig, maze: invalidWallMaze }),
+            TypeError,
+            "validateConfig should reject non-boolean wall values"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, start: size * size }),
+            RangeError,
+            "validateConfig should reject an out-of-range start cell"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, goal: "1" }),
+            TypeError,
+            "validateConfig should reject a non-integer goal cell"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, maxSteps: 1.5 }),
+            TypeError,
+            "validateConfig should reject a non-integer maxSteps"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, maxSteps: 0 }),
+            RangeError,
+            "validateConfig should reject a non-positive maxSteps"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, stepReward: NaN }),
+            TypeError,
+            "validateConfig should reject a non-finite step reward"
+          );
+          assertThrows(
+            () => validateConfig({ ...validConfig, goalReward: "100" }),
+            TypeError,
+            "validateConfig should reject a non-numeric goal reward"
+          );
+
+          return "Configuration tests passed.";
+        })();
+
+        const actionLegalityTestResult = (() => {
+          const testMaze = {
+            horizontalWalls: Array.from(
+              { length: size + 1 },
+              () => Array(size).fill(true)
+            ),
+            verticalWalls: Array.from(
+              { length: size },
+              () => Array(size + 1).fill(true)
+            )
+          };
+          const x = 10;
+          const y = 10;
+          const position = cellAt(x, y);
+
+          [ACTION.UP, ACTION.RIGHT, ACTION.DOWN, ACTION.LEFT].forEach((action) =>
+            assertTest(
+              !isActionLegal(testMaze, position, action),
+              `Action ${action} should be blocked by a wall`
+            )
+          );
+
+          testMaze.horizontalWalls[y][x] = false;
+          testMaze.verticalWalls[y][x + 1] = false;
+          testMaze.horizontalWalls[y + 1][x] = false;
+          testMaze.verticalWalls[y][x] = false;
+          [ACTION.UP, ACTION.RIGHT, ACTION.DOWN, ACTION.LEFT].forEach((action) =>
+            assertTest(
+              isActionLegal(testMaze, position, action),
+              `Action ${action} should be legal through an open wall`
+            )
+          );
+
+          testMaze.horizontalWalls[0][0] = false;
+          testMaze.verticalWalls[0][0] = false;
+          assertTest(
+            !isActionLegal(testMaze, cellAt(0, 0), ACTION.UP),
+            "Moving up from the top edge should be illegal"
+          );
+          assertTest(
+            !isActionLegal(testMaze, cellAt(0, 0), ACTION.LEFT),
+            "Moving left from the left edge should be illegal"
+          );
+          assertTest(
+            !isActionLegal(testMaze, cellAt(size - 1, size - 1), ACTION.RIGHT),
+            "Moving right from the right edge should be illegal"
+          );
+          assertTest(
+            !isActionLegal(testMaze, cellAt(size - 1, size - 1), ACTION.DOWN),
+            "Moving down from the bottom edge should be illegal"
+          );
+          assertThrows(
+            () => isActionLegal(testMaze, position, 4),
+            TypeError,
+            "isActionLegal should reject an unknown action"
+          );
+          assertThrows(
+            () => isActionLegal(testMaze, size * size, ACTION.UP),
+            RangeError,
+            "isActionLegal should reject an out-of-range position"
+          );
+
+          return "Action legality tests passed.";
+        })();
+
+        const legalActionsTestResult = (() => {
+          const testMaze = {
+            horizontalWalls: Array.from(
+              { length: size + 1 },
+              () => Array(size).fill(true)
+            ),
+            verticalWalls: Array.from(
+              { length: size },
+              () => Array(size + 1).fill(true)
+            )
+          };
+          const position = cellAt(10, 10);
+          const closedMask = getLegalActions(testMaze, position);
+          assertTest(
+            JSON.stringify(closedMask) === "[false,false,false,false]",
+            "getLegalActions should mark every walled direction illegal"
+          );
+
+          testMaze.horizontalWalls[10][10] = false;
+          testMaze.verticalWalls[10][11] = false;
+          assertTest(
+            JSON.stringify(getLegalActions(testMaze, position)) ===
+              "[true,true,false,false]",
+            "getLegalActions should return the correct up/right mask"
+          );
+
+          testMaze.horizontalWalls[0][0] = false;
+          testMaze.verticalWalls[0][0] = false;
+          testMaze.verticalWalls[0][1] = false;
+          testMaze.horizontalWalls[1][0] = false;
+          assertTest(
+            JSON.stringify(getLegalActions(testMaze, cellAt(0, 0))) ===
+              "[false,true,true,false]",
+            "getLegalActions should exclude out-of-bounds moves at the top-left corner"
+          );
+          assertThrows(
+            () => getLegalActions(testMaze, size * size),
+            RangeError,
+            "getLegalActions should reject an out-of-range position"
+          );
+
+          return "Legal action mask tests passed.";
+        })();
+
+        const moveTestResult = (() => {
+          const testMaze = {
+            horizontalWalls: Array.from(
+              { length: size + 1 },
+              () => Array(size).fill(true)
+            ),
+            verticalWalls: Array.from(
+              { length: size },
+              () => Array(size + 1).fill(true)
+            )
+          };
+          const x = 10;
+          const y = 10;
+          const position = cellAt(x, y);
+
+          [ACTION.UP, ACTION.RIGHT, ACTION.DOWN, ACTION.LEFT].forEach((action) =>
+            assertThrows(
+              () => move(testMaze, position, action),
+              RangeError,
+              `move should reject blocked action ${action}`
+            )
+          );
+
+          testMaze.horizontalWalls[y][x] = false;
+          testMaze.verticalWalls[y][x + 1] = false;
+          testMaze.horizontalWalls[y + 1][x] = false;
+          testMaze.verticalWalls[y][x] = false;
+          [
+            [ACTION.UP, cellAt(x, y - 1)],
+            [ACTION.RIGHT, cellAt(x + 1, y)],
+            [ACTION.DOWN, cellAt(x, y + 1)],
+            [ACTION.LEFT, cellAt(x - 1, y)]
+          ].forEach(([action, expectedPosition]) =>
+            assertTest(
+              move(testMaze, position, action) === expectedPosition,
+              `move returned an incorrect cell for action ${action}`
+            )
+          );
+
+          testMaze.horizontalWalls[0][0] = false;
+          testMaze.verticalWalls[0][0] = false;
+          testMaze.verticalWalls[0][size] = false;
+          testMaze.horizontalWalls[size][size - 1] = false;
+          [
+            [cellAt(0, 0), ACTION.UP],
+            [cellAt(0, 0), ACTION.LEFT],
+            [cellAt(size - 1, 0), ACTION.RIGHT],
+            [cellAt(size - 1, size - 1), ACTION.DOWN]
+          ].forEach(([edgePosition, action]) =>
+            assertThrows(
+              () => move(testMaze, edgePosition, action),
+              RangeError,
+              `move should reject action ${action} beyond the maze boundary`
+            )
+          );
+          assertThrows(
+            () => move(testMaze, position, 4),
+            TypeError,
+            "move should reject an unknown action"
+          );
+          assertThrows(
+            () => move(testMaze, size * size, ACTION.UP),
+            RangeError,
+            "move should reject an out-of-range position"
+          );
+
+          return "Movement tests passed.";
+        })();
+
+        status.textContent =
+          `${coordinateTestResult} ${configTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${moveTestResult}`;
       } catch (error) {
-        status.textContent = `Coordinate tests failed: ${error.message}`;
+        status.textContent = `Page tests failed: ${error.message}`;
         throw error;
       }
     });
