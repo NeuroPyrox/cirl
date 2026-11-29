@@ -19,130 +19,262 @@
       background: white;
       box-shadow: 0 2px 12px rgb(0 0 0 / 15%);
     }
+
+    #test-status {
+      font-family: sans-serif;
+    }
   </style>
 </head>
 <body>
   <canvas id="maze" width="600" height="600" aria-label="A 30 by 30 maze"></canvas>
+  <p id="test-status" role="status">Coordinate tests will run when the page loads.</p>
 
   <script>
-    const size = 30;
     const canvas = document.querySelector("#maze");
+    const size = 30;
+    const maxSteps = 2 * size * size;
 
-    const createGrid = (rows, columns, value) =>
-      Array.from({ length: rows }, () => Array(columns).fill(value));
-
-    const createMaze = (size) => ({
-      size,
-      horizontalWalls: createGrid(size + 1, size, true),
-      verticalWalls: createGrid(size, size + 1, true),
-      visited: createGrid(size, size, false)
-    });
-
-    const shuffle = (items, random = Math.random) => {
-      if (items.length === 0) {
-        return [];
+    const coordinatesOf = (cell) => {
+      if (!Number.isInteger(cell)) {
+        throw new TypeError("cell must be an integer");
+      }
+      if (cell < 0 || cell >= size * size) {
+        throw new RangeError(`cell must be between 0 and ${size * size - 1}`);
       }
 
-      const randomIndex = Math.floor(random() * items.length);
-      const [selected] = items.filter((_, index) => index === randomIndex);
-      const remaining = items.filter((_, index) => index !== randomIndex);
-      return [selected, ...shuffle(remaining, random)];
+      return {
+        x: cell % size,
+        y: Math.floor(cell / size)
+      };
     };
 
-    const neighborsOf = (x, y) => [
-      ["top", x, y - 1],
-      ["right", x + 1, y],
-      ["bottom", x, y + 1],
-      ["left", x - 1, y]
-    ];
+    const cellAt = (x, y) => {
+      if (!Number.isInteger(x)) {
+        throw new TypeError("x must be an integer");
+      }
+      if (!Number.isInteger(y)) {
+        throw new TypeError("y must be an integer");
+      }
+      if (x < 0 || x >= size) {
+        throw new RangeError(`x must be between 0 and ${size - 1}`);
+      }
+      if (y < 0 || y >= size) {
+        throw new RangeError(`y must be between 0 and ${size - 1}`);
+      }
 
-    const isInsideMaze = (size, x, y) =>
-      x >= 0 && x < size && y >= 0 && y < size;
+      return y * size + x;
+    };
 
-    const markVisited = (maze, x, y) => ({
-      ...maze,
-      visited: maze.visited.map((row, rowIndex) =>
-        rowIndex === y
-          ? row.map((cell, columnIndex) => columnIndex === x || cell)
-          : row
-      )
+    const {maze, drawMaze}= (function() {
+
+      const createGrid = (rows, columns, value) =>
+        Array.from({ length: rows }, () => Array(columns).fill(value));
+
+      const createMaze = (size) => ({
+        size,
+        horizontalWalls: createGrid(size + 1, size, true),
+        verticalWalls: createGrid(size, size + 1, true),
+        visited: createGrid(size, size, false)
+      });
+
+      const shuffle = (items, random = Math.random) => {
+        if (items.length === 0) {
+          return [];
+        }
+
+        const randomIndex = Math.floor(random() * items.length);
+        const [selected] = items.filter((_, index) => index === randomIndex);
+        const remaining = items.filter((_, index) => index !== randomIndex);
+        return [selected, ...shuffle(remaining, random)];
+      };
+
+      const neighborsOf = (x, y) => [
+        ["top", x, y - 1],
+        ["right", x + 1, y],
+        ["bottom", x, y + 1],
+        ["left", x - 1, y]
+      ];
+
+      const isInsideMaze = (size, x, y) =>
+        x >= 0 && x < size && y >= 0 && y < size;
+
+      const markVisited = (maze, x, y) => ({
+        ...maze,
+        visited: maze.visited.map((row, rowIndex) =>
+          rowIndex === y
+            ? row.map((cell, columnIndex) => columnIndex === x || cell)
+            : row
+        )
+      });
+
+      const openWall = (maze, direction, x, y) => {
+        const horizontal = direction === "top" || direction === "bottom";
+        const wallGrid = horizontal ? maze.horizontalWalls : maze.verticalWalls;
+        const wallY = direction === "top" ? y : direction === "bottom" ? y + 1 : y;
+        const wallX = direction === "left" ? x : direction === "right" ? x + 1 : x;
+        const updatedWalls = wallGrid.map((row, rowIndex) =>
+          rowIndex === wallY
+            ? row.map((wall, columnIndex) =>
+                columnIndex === wallX ? false : wall
+              )
+            : row
+        );
+
+        return horizontal
+          ? { ...maze, horizontalWalls: updatedWalls }
+          : { ...maze, verticalWalls: updatedWalls };
+      };
+
+      const generateFrom = (maze, x, y, random) => {
+        const visitedMaze = markVisited(maze, x, y);
+
+        return shuffle(neighborsOf(x, y), random).reduce(
+          (currentMaze, [direction, nextX, nextY]) => {
+            if (
+              !isInsideMaze(currentMaze.size, nextX, nextY) ||
+              currentMaze.visited[nextY][nextX]
+            ) {
+              return currentMaze;
+            }
+
+            const carvedMaze = openWall(currentMaze, direction, x, y);
+            return generateFrom(carvedMaze, nextX, nextY, random);
+          },
+          visitedMaze
+        );
+      };
+
+      const generateMaze = (size, random = Math.random) =>
+        generateFrom(createMaze(size), 0, 0, random);
+
+      const wallSegments = (maze, canvasSize) => {
+        const cellSize = canvasSize / maze.size;
+        const horizontal = maze.horizontalWalls.flatMap((row, y) =>
+          row.flatMap((wall, x) =>
+            wall
+              ? [[[x * cellSize, y * cellSize], [(x + 1) * cellSize, y * cellSize]]]
+              : []
+          )
+        );
+        const vertical = maze.verticalWalls.flatMap((row, y) =>
+          row.flatMap((wall, x) =>
+            wall
+              ? [[[x * cellSize, y * cellSize], [x * cellSize, (y + 1) * cellSize]]]
+              : []
+          )
+        );
+
+        return [...horizontal, ...vertical];
+      };
+
+      const drawMaze = (context, maze, canvasSize) => {
+        context.clearRect(0, 0, canvasSize, canvasSize);
+        context.fillStyle = "white";
+        context.fillRect(0, 0, canvasSize, canvasSize);
+        context.beginPath();
+        context.strokeStyle = "black";
+        context.lineWidth = 2;
+        wallSegments(maze, canvasSize).forEach(([[startX, startY], [endX, endY]]) => {
+          context.moveTo(startX, startY);
+          context.lineTo(endX, endY);
+        });
+        context.stroke();
+      };
+
+      const maze = generateMaze(size);
+
+      return {maze, drawMaze};
+    })();
+
+    const runCoordinateTests = () => {
+      const assert = (condition, message) => {
+        if (!condition) {
+          throw new Error(message);
+        }
+      };
+
+      const assertThrows = (callback, ErrorType, message) => {
+        try {
+          callback();
+        } catch (error) {
+          if (error instanceof ErrorType) {
+            return;
+          }
+          throw error;
+        }
+        throw new Error(message);
+      };
+
+      const cornerCases = [
+        [0, { x: 0, y: 0 }],
+        [size - 1, { x: size - 1, y: 0 }],
+        [size, { x: 0, y: 1 }],
+        [size * size - 1, { x: size - 1, y: size - 1 }]
+      ];
+
+      cornerCases.forEach(([cell, expected]) => {
+        const actual = coordinatesOf(cell);
+        assert(
+          actual.x === expected.x && actual.y === expected.y,
+          `coordinatesOf(${cell}) returned incorrect coordinates`
+        );
+        assert(
+          cellAt(expected.x, expected.y) === cell,
+          `cellAt(${expected.x}, ${expected.y}) returned an incorrect cell`
+        );
+      });
+
+      for (let cell = 0; cell < size * size; cell += 1) {
+        const { x, y } = coordinatesOf(cell);
+        assert(cellAt(x, y) === cell, `Cell ${cell} did not round-trip`);
+      }
+
+      [1.5, NaN, Infinity, "1"].forEach((cell) =>
+        assertThrows(
+          () => coordinatesOf(cell),
+          TypeError,
+          `coordinatesOf(${cell}) should reject non-integer input`
+        )
+      );
+      [-1, size * size].forEach((cell) =>
+        assertThrows(
+          () => coordinatesOf(cell),
+          RangeError,
+          `coordinatesOf(${cell}) should reject out-of-range input`
+        )
+      );
+      assertThrows(
+        () => cellAt(1.5, 0),
+        TypeError,
+        "cellAt should reject a non-integer x coordinate"
+      );
+      assertThrows(
+        () => cellAt(0, NaN),
+        TypeError,
+        "cellAt should reject a non-integer y coordinate"
+      );
+      [[-1, 0], [size, 0], [0, -1], [0, size]].forEach(([x, y]) =>
+        assertThrows(
+          () => cellAt(x, y),
+          RangeError,
+          `cellAt(${x}, ${y}) should reject out-of-range coordinates`
+        )
+      );
+
+      return "Coordinate tests passed: all 900 cells, boundaries, and invalid inputs.";
+    };
+
+    window.addEventListener("load", () => {
+      const status = document.querySelector("#test-status");
+      try {
+        status.textContent = runCoordinateTests();
+      } catch (error) {
+        status.textContent = `Coordinate tests failed: ${error.message}`;
+        throw error;
+      }
     });
 
-    const openWall = (maze, direction, x, y) => {
-      const horizontal = direction === "top" || direction === "bottom";
-      const wallGrid = horizontal ? maze.horizontalWalls : maze.verticalWalls;
-      const wallY = direction === "top" ? y : direction === "bottom" ? y + 1 : y;
-      const wallX = direction === "left" ? x : direction === "right" ? x + 1 : x;
-      const updatedWalls = wallGrid.map((row, rowIndex) =>
-        rowIndex === wallY
-          ? row.map((wall, columnIndex) =>
-              columnIndex === wallX ? false : wall
-            )
-          : row
-      );
-
-      return horizontal
-        ? { ...maze, horizontalWalls: updatedWalls }
-        : { ...maze, verticalWalls: updatedWalls };
-    };
-
-    const generateFrom = (maze, x, y, random) => {
-      const visitedMaze = markVisited(maze, x, y);
-
-      return shuffle(neighborsOf(x, y), random).reduce(
-        (currentMaze, [direction, nextX, nextY]) => {
-          if (
-            !isInsideMaze(currentMaze.size, nextX, nextY) ||
-            currentMaze.visited[nextY][nextX]
-          ) {
-            return currentMaze;
-          }
-
-          const carvedMaze = openWall(currentMaze, direction, x, y);
-          return generateFrom(carvedMaze, nextX, nextY, random);
-        },
-        visitedMaze
-      );
-    };
-
-    const generateMaze = (size, random = Math.random) =>
-      generateFrom(createMaze(size), 0, 0, random);
-
-    const wallSegments = (maze, canvasSize) => {
-      const cellSize = canvasSize / maze.size;
-      const horizontal = maze.horizontalWalls.flatMap((row, y) =>
-        row.flatMap((wall, x) =>
-          wall
-            ? [[[x * cellSize, y * cellSize], [(x + 1) * cellSize, y * cellSize]]]
-            : []
-        )
-      );
-      const vertical = maze.verticalWalls.flatMap((row, y) =>
-        row.flatMap((wall, x) =>
-          wall
-            ? [[[x * cellSize, y * cellSize], [x * cellSize, (y + 1) * cellSize]]]
-            : []
-        )
-      );
-
-      return [...horizontal, ...vertical];
-    };
-
-    const drawMaze = (context, maze, canvasSize) => {
-      context.clearRect(0, 0, canvasSize, canvasSize);
-      context.fillStyle = "white";
-      context.fillRect(0, 0, canvasSize, canvasSize);
-      context.beginPath();
-      context.strokeStyle = "black";
-      context.lineWidth = 2;
-      wallSegments(maze, canvasSize).forEach(([[startX, startY], [endX, endY]]) => {
-        context.moveTo(startX, startY);
-        context.lineTo(endX, endY);
-      });
-      context.stroke();
-    };
-
-    drawMaze(canvas.getContext("2d"), generateMaze(size), canvas.width);
+    drawMaze(canvas.getContext("2d"), maze, canvas.width);
   </script>
 </body>
 </html>
