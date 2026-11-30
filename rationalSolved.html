@@ -218,6 +218,19 @@
         isActionLegal(maze, position, actions.left)
       ];
 
+      const getObservation = (config, state) => ({
+        position: state.position,
+        goal: config.goal,
+        legalActions: getLegalActions(config.maze, state.position)
+      });
+
+      const createInitialState = (config) => ({
+        position: config.start,
+        steps: 0,
+        terminated: false,
+        truncated: false
+      });
+
       const move = (maze, position, action) => {
         if (!isActionLegal(maze, position, action)) {
           return position;
@@ -234,6 +247,26 @@
           case actions.left:
             return cellAt(x - 1, y);
         }
+      };
+
+      const step = (config, state, action) => {
+        if (state.terminated || state.truncated) {
+          throw new Error("cannot step an episode that has ended");
+        }
+
+        const position = move(config.maze, state.position, action);
+        const steps = state.steps + 1;
+        const terminated = position === config.goal;
+        const truncated = !terminated && steps >= config.maxSteps;
+        const nextState = { position, steps, terminated, truncated };
+
+        return {
+          state: nextState,
+          observation: getObservation(config, nextState),
+          reward: config.stepReward + (terminated ? config.goalReward : 0),
+          terminated,
+          truncated
+        };
       };
 
       const validateWallGrid = (walls, rowCount, columnCount, name) => {
@@ -290,7 +323,10 @@
         cellAt,
         isActionLegal,
         getLegalActions,
+        getObservation,
+        createInitialState,
         move,
+        step,
         validateConfig
       };
     })();
@@ -302,7 +338,10 @@
         cellAt,
         isActionLegal,
         getLegalActions,
+        getObservation,
+        createInitialState,
         move,
+        step,
         validateConfig
       } = environment;
       const assertTest = (condition, message) => {
@@ -476,6 +515,31 @@
         return "Configuration tests passed.";
       })();
 
+      const initialStateTestResult = (() => {
+        const start = cellAt(5, 7);
+        const config = { start };
+        const state = createInitialState(config);
+
+        assertTest(
+          Object.keys(state).sort().join(",") ===
+            "position,steps,terminated,truncated",
+          "createInitialState should return only the initial state fields"
+        );
+        assertTest(
+          state.position === start &&
+            state.steps === 0 &&
+            state.terminated === false &&
+            state.truncated === false,
+          "createInitialState should initialize the episode at the configured start"
+        );
+        assertTest(
+          createInitialState(config) !== state,
+          "createInitialState should return a fresh state object each time"
+        );
+
+        return "Initial state tests passed.";
+      })();
+
       const actionLegalityTestResult = (() => {
         const testMaze = {
           horizontalWalls: Array.from(
@@ -585,6 +649,158 @@
         return "Legal action mask tests passed.";
       })();
 
+      const observationTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const position = cellAt(10, 10);
+        const goal = cellAt(20, 20);
+        const observation = getObservation(
+          { maze: testMaze, goal },
+          { position }
+        );
+
+        assertTest(
+          Object.keys(observation).sort().join(",") ===
+            "goal,legalActions,position",
+          "getObservation should return only position, goal, and legalActions"
+        );
+        assertTest(
+          observation.position === position,
+          "getObservation should report the current position"
+        );
+        assertTest(
+          observation.goal === goal,
+          "getObservation should report the configured goal"
+        );
+        assertTest(
+          JSON.stringify(observation.legalActions) ===
+            "[false,false,false,false]",
+          "getObservation should report the current legal-action mask"
+        );
+
+        testMaze.horizontalWalls[10][10] = false;
+        testMaze.verticalWalls[10][11] = false;
+        assertTest(
+          JSON.stringify(getObservation(
+            { maze: testMaze, goal },
+            { position }
+          ).legalActions) === "[true,true,false,false]",
+          "getObservation should calculate legal actions for the current position"
+        );
+
+        return "Observation tests passed.";
+      })();
+
+      const stepTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const position = cellAt(10, 10);
+        const adjacentPosition = cellAt(11, 10);
+        const state = {
+          position,
+          steps: 0,
+          terminated: false,
+          truncated: false
+        };
+        const baseConfig = {
+          maze: testMaze,
+          start: position,
+          goal: cellAt(20, 20),
+          maxSteps: 3,
+          stepReward: -1,
+          goalReward: 100
+        };
+
+        const blockedResult = step(baseConfig, state, actions.up);
+        assertTest(
+          blockedResult.state.position === position &&
+            blockedResult.state.steps === 1,
+          "step should count a blocked move while staying in place"
+        );
+        assertTest(
+          blockedResult.reward === baseConfig.stepReward &&
+            !blockedResult.terminated &&
+            !blockedResult.truncated,
+          "step should give the step reward for a non-terminal blocked move"
+        );
+        assertTest(
+          state.position === position && state.steps === 0 &&
+            !state.terminated && !state.truncated &&
+            blockedResult.state !== state,
+          "step should leave the input state unchanged and return a new state"
+        );
+
+        testMaze.verticalWalls[10][11] = false;
+        const goalConfig = { ...baseConfig, goal: adjacentPosition, maxSteps: 1 };
+        const goalResult = step(goalConfig, state, actions.right);
+        assertTest(
+          goalResult.state.position === adjacentPosition &&
+            goalResult.state.steps === 1,
+          "step should move to the adjacent cell and increment the step count"
+        );
+        assertTest(
+          goalResult.reward ===
+            goalConfig.stepReward + goalConfig.goalReward &&
+            goalResult.terminated &&
+            !goalResult.truncated &&
+            goalResult.state.terminated &&
+            !goalResult.state.truncated,
+          "step should terminate at the goal and award the goal reward"
+        );
+        assertTest(
+          goalResult.observation.position === adjacentPosition &&
+            goalResult.observation.goal === adjacentPosition,
+          "step should return an observation for the next state"
+        );
+        assertTest(
+          Object.keys(goalResult).sort().join(",") ===
+            "observation,reward,state,terminated,truncated",
+          "step should return state, observation, reward, and episode flags"
+        );
+
+        const truncatedResult = step(
+          { ...baseConfig, maxSteps: 1 },
+          state,
+          actions.right
+        );
+        assertTest(
+          truncatedResult.state.position === adjacentPosition &&
+            truncatedResult.state.steps === 1 &&
+            truncatedResult.reward === baseConfig.stepReward &&
+            !truncatedResult.terminated &&
+            truncatedResult.truncated,
+          "step should truncate at the step limit when the goal is not reached"
+        );
+        assertThrows(
+          () => step(baseConfig, { ...state, terminated: true }, actions.right),
+          Error,
+          "step should reject a terminated episode"
+        );
+        assertThrows(
+          () => step(baseConfig, { ...state, truncated: true }, actions.right),
+          Error,
+          "step should reject a truncated episode"
+        );
+
+        return "Step tests passed.";
+      })();
+
       const moveTestResult = (() => {
         const testMaze = {
           horizontalWalls: Array.from(
@@ -652,7 +868,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${coordinateTestResult} ${configTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${moveTestResult}`;
+      return `${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${moveTestResult}`;
     });
 
     window.addEventListener("load", () => {
