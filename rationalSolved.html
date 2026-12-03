@@ -23,10 +23,18 @@
     #test-status {
       font-family: sans-serif;
     }
+
+    #path-status,
+    #legend {
+      font-family: sans-serif;
+      margin: 0.25rem;
+    }
   </style>
 </head>
 <body>
   <canvas id="maze" width="600" height="600" aria-label="A 30 by 30 maze"></canvas>
+  <p id="legend">Blue: shortest route. Green: start. Red: goal.</p>
+  <p id="path-status" role="status">The shortest route will be shown when the page loads.</p>
   <p id="test-status" role="status">Tests will run when the page loads.</p>
 
   <script>
@@ -39,6 +47,26 @@
       down: 2,
       left: 3
     });
+
+    const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
+      if (!Number.isInteger(cellCount)) {
+        throw new TypeError("cellCount must be an integer");
+      }
+      if (cellCount < 2) {
+        throw new RangeError("cellCount must be at least 2");
+      }
+      if (
+        ![startRoll, goalRoll].every(
+          (roll) => Number.isFinite(roll) && roll >= 0 && roll < 1
+        )
+      ) {
+        throw new RangeError("random values must be between 0 and 1");
+      }
+
+      const start = Math.floor(startRoll * cellCount);
+      const goalOffset = 1 + Math.floor(goalRoll * (cellCount - 1));
+      return { start, goal: (start + goalOffset) % cellCount };
+    };
 
     const generateMaze = (function() {
       const createGrid = (rows, columns, value) =>
@@ -162,6 +190,51 @@
       return drawMaze;
     })();
 
+    const drawPath = (() => {
+      const cellCenters = (maze, canvasSize, path) => {
+        const cellSize = canvasSize / maze.size;
+        return path.map((cell) => ({
+          x: ((cell % maze.size) + 0.5) * cellSize,
+          y: (Math.floor(cell / maze.size) + 0.5) * cellSize
+        }));
+      };
+
+      const drawMarker = (context, { x, y }, color, radius) => {
+        context.beginPath();
+        context.fillStyle = color;
+        context.arc(x, y, radius, 0, Math.PI * 2);
+        context.fill();
+      };
+
+      const drawPath = (context, maze, canvasSize, path) => {
+        const cellSize = canvasSize / maze.size;
+        const centers = cellCenters(maze, canvasSize, path);
+
+        context.beginPath();
+        context.strokeStyle = "#2563eb";
+        context.lineWidth = Math.max(3, cellSize * 0.22);
+        context.lineCap = "round";
+        centers.forEach(({ x, y }, index) => {
+          if (index === 0) {
+            context.moveTo(x, y);
+          } else {
+            context.lineTo(x, y);
+          }
+        });
+        context.stroke();
+
+        drawMarker(context, centers[0], "#16a34a", cellSize * 0.28);
+        drawMarker(
+          context,
+          centers[centers.length - 1],
+          "#dc2626",
+          cellSize * 0.28
+        );
+      };
+
+      return drawPath;
+    })();
+
     const environment = (() => {
       const coordinatesOf = (cell) => {
         if (!Number.isInteger(cell)) {
@@ -269,6 +342,59 @@
         };
       };
 
+      const shortestPath = (maze, start, goal) => {
+        coordinatesOf(start);
+        coordinatesOf(goal);
+
+        const actionOrder = [
+          actions.up,
+          actions.right,
+          actions.down,
+          actions.left
+        ];
+        const legalNeighbors = (position) =>
+          actionOrder
+            .filter((action) => isActionLegal(maze, position, action))
+            .map((action) => move(maze, position, action));
+        const search = (frontier, previousCell) => {
+          if (frontier.length === 0 || previousCell.has(goal)) {
+            return previousCell;
+          }
+
+          const nextLayer = frontier.reduce(
+            (searchState, position) =>
+              legalNeighbors(position).reduce(
+                (nextState, nextPosition) =>
+                  nextState.previousCell.has(nextPosition)
+                    ? nextState
+                    : {
+                        frontier: [...nextState.frontier, nextPosition],
+                        previousCell: new Map([
+                          ...nextState.previousCell,
+                          [nextPosition, position]
+                        ])
+                      },
+                searchState
+              ),
+            { frontier: [], previousCell }
+          );
+
+          return search(nextLayer.frontier, nextLayer.previousCell);
+        };
+        const previousCell = search([start], new Map([[start, null]]));
+
+        if (!previousCell.has(goal)) {
+          return null;
+        }
+
+        const buildPath = (position) =>
+          position === null
+            ? []
+            : [...buildPath(previousCell.get(position)), position];
+
+        return buildPath(goal);
+      };
+
       const validateWallGrid = (walls, rowCount, columnCount, name) => {
         if (!Array.isArray(walls) || walls.length !== rowCount) {
           throw new TypeError(`${name} must contain ${rowCount} rows`);
@@ -327,6 +453,7 @@
         createInitialState,
         move,
         step,
+        shortestPath,
         validateConfig
       };
     })();
@@ -342,6 +469,7 @@
         createInitialState,
         move,
         step,
+        shortestPath,
         validateConfig
       } = environment;
       const assertTest = (condition, message) => {
@@ -361,6 +489,36 @@
         }
         throw new Error(message);
       };
+
+      const endpointTestResult = (() => {
+        const endpoints = [
+          endpointsFromRandomValues(size * size, 0, 0),
+          endpointsFromRandomValues(size * size, 0.999999, 0.999999)
+        ];
+
+        endpoints.forEach(({ start, goal }) =>
+          assertTest(
+            start >= 0 &&
+              start < size * size &&
+              goal >= 0 &&
+              goal < size * size &&
+              start !== goal,
+            "endpoint selection should return distinct cells inside the maze"
+          )
+        );
+        assertThrows(
+          () => endpointsFromRandomValues(1, 0, 0),
+          RangeError,
+          "endpoint selection should require at least two cells"
+        );
+        assertThrows(
+          () => endpointsFromRandomValues(size * size, 1, 0),
+          RangeError,
+          "endpoint selection should reject random values outside [0, 1)"
+        );
+
+        return "Random endpoint tests passed.";
+      })();
 
       const coordinateTestResult = (() => {
         const cornerCases = [
@@ -801,6 +959,82 @@
         return "Step tests passed.";
       })();
 
+      const shortestPathTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const start = cellAt(10, 10);
+        const goal = cellAt(12, 10);
+
+        testMaze.verticalWalls[10][11] = false;
+        testMaze.verticalWalls[10][12] = false;
+        testMaze.horizontalWalls[10][10] = false;
+        testMaze.verticalWalls[9][11] = false;
+        testMaze.verticalWalls[9][12] = false;
+        testMaze.horizontalWalls[10][12] = false;
+
+        const mazeBeforeSearch = JSON.stringify(testMaze);
+        const path = shortestPath(testMaze, start, goal);
+        assertTest(
+          JSON.stringify(path) ===
+            JSON.stringify([start, cellAt(11, 10), goal]),
+          "shortestPath should return the shortest route, including start and goal"
+        );
+        assertTest(
+          JSON.stringify(testMaze) === mazeBeforeSearch,
+          "shortestPath should not mutate the maze"
+        );
+        path.slice(1).forEach((nextPosition, index) =>
+          assertTest(
+            [actions.up, actions.right, actions.down, actions.left].some(
+              (action) =>
+                isActionLegal(testMaze, path[index], action) &&
+                move(testMaze, path[index], action) === nextPosition
+            ),
+            "shortestPath should only cross open walls"
+          )
+        );
+        assertTest(
+          JSON.stringify(shortestPath(testMaze, start, start)) ===
+            JSON.stringify([start]),
+          "shortestPath should return the start cell when it is already the goal"
+        );
+
+        const isolatedMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        assertTest(
+          shortestPath(isolatedMaze, start, goal) === null,
+          "shortestPath should return null when the goal is unreachable"
+        );
+        assertThrows(
+          () => shortestPath(testMaze, -1, goal),
+          RangeError,
+          "shortestPath should reject an out-of-range start cell"
+        );
+        assertThrows(
+          () => shortestPath(testMaze, start, "1"),
+          TypeError,
+          "shortestPath should reject a non-integer goal cell"
+        );
+
+        return "Shortest path tests passed.";
+      })();
+
       const moveTestResult = (() => {
         const testMaze = {
           horizontalWalls: Array.from(
@@ -868,7 +1102,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     });
 
     window.addEventListener("load", () => {
@@ -881,7 +1115,22 @@
       }
     });
 
-    drawMaze(canvas.getContext("2d"), generateMaze(size), canvas.width);
+    const maze = generateMaze(size);
+    const { start, goal } = endpointsFromRandomValues(
+      size * size,
+      Math.random(),
+      Math.random()
+    );
+    const path = environment.shortestPath(maze, start, goal);
+    if (path === null) {
+      throw new Error("Generated maze has no route between the selected endpoints");
+    }
+
+    const context = canvas.getContext("2d");
+    drawMaze(context, maze, canvas.width);
+    drawPath(context, maze, canvas.width, path);
+    document.querySelector("#path-status").textContent =
+      `Shortest path: ${path.length - 1} moves (start cell ${start}, goal cell ${goal}).`;
   </script>
 </body>
 </html>
