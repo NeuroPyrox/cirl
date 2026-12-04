@@ -630,6 +630,196 @@
 
     const actor = createActor(actorCriticModel, tf);
 
+    const createPpoTrainer = (
+      model,
+      tf,
+      {
+        learningRate = 3e-4,
+        clipRatio = 0.2,
+        valueCoefficient = 0.5,
+        entropyCoefficient = 0.01
+      } = {}
+    ) => {
+      if (model === null || typeof model?.apply !== "function" ||
+          !Array.isArray(model.trainableWeights)) {
+        throw new TypeError("model must be a trainable TensorFlow.js model");
+      }
+      if (tf === null || typeof tf?.train?.adam !== "function" ||
+          typeof tf.tensor2d !== "function" || typeof tf.tensor1d !== "function") {
+        throw new TypeError("tf must provide TensorFlow.js training and tensor APIs");
+      }
+      if (!Number.isFinite(learningRate) || learningRate <= 0) {
+        throw new RangeError("learningRate must be a positive finite number");
+      }
+      if (!Number.isFinite(clipRatio) || clipRatio <= 0 || clipRatio >= 1) {
+        throw new RangeError("clipRatio must be between 0 and 1");
+      }
+      if (!Number.isFinite(valueCoefficient) || valueCoefficient < 0) {
+        throw new RangeError("valueCoefficient must be a non-negative finite number");
+      }
+      if (!Number.isFinite(entropyCoefficient) || entropyCoefficient < 0) {
+        throw new RangeError("entropyCoefficient must be a non-negative finite number");
+      }
+
+      const optimizer = tf.train.adam(learningRate);
+      const trainableVariables = model.trainableWeights.map(({ val }) => val);
+      const legalActionsOffset = size * size * 2;
+      const calculateLoss = (
+        observationBatch,
+        actionBatch,
+        oldLogProbabilityBatch,
+        advantageBatch,
+        returnBatch
+      ) => {
+        const [policyLogits, valueOutput] = model.apply(
+          observationBatch,
+          { training: true }
+        );
+        const batchSize = observationBatch.shape[0];
+        const legalActionMask = observationBatch
+          .slice([0, legalActionsOffset], [batchSize, actionCount])
+          .greater(0.5);
+        const maskedLogits = tf.where(
+          legalActionMask,
+          policyLogits,
+          tf.fill([batchSize, actionCount], -1e9)
+        );
+        const logProbabilities = tf.logSoftmax(maskedLogits);
+        const actionOneHot = tf.oneHot(actionBatch, actionCount);
+        const newLogProbabilities = tf.sum(
+          tf.mul(logProbabilities, actionOneHot),
+          1
+        );
+        const probabilityRatios = tf.exp(
+          tf.sub(newLogProbabilities, oldLogProbabilityBatch)
+        );
+        const clippedRatios = tf.clipByValue(
+          probabilityRatios,
+          1 - clipRatio,
+          1 + clipRatio
+        );
+        const unclippedObjective = tf.mul(probabilityRatios, advantageBatch);
+        const clippedObjective = tf.mul(clippedRatios, advantageBatch);
+        const policyLoss = tf.neg(
+          tf.mean(tf.minimum(unclippedObjective, clippedObjective))
+        );
+        const predictedValues = tf.squeeze(valueOutput, [1]);
+        const valueLoss = tf.mean(
+          tf.square(tf.sub(predictedValues, returnBatch))
+        );
+        const probabilities = tf.exp(logProbabilities);
+        const entropy = tf.neg(
+          tf.mean(
+            tf.sum(tf.mul(probabilities, logProbabilities), 1)
+          )
+        );
+        const loss = tf.addN([
+          policyLoss,
+          tf.mul(valueLoss, valueCoefficient),
+          tf.mul(entropy, -entropyCoefficient)
+        ]);
+
+        return { loss, policyLoss, valueLoss, entropy };
+      };
+
+      const update = (batch) => {
+        if (!Array.isArray(batch) || batch.length === 0) {
+          throw new TypeError("batch must contain at least one transition");
+        }
+
+        const trainingExamples = batch.map((transition, index) => {
+          if (
+            transition === null ||
+            typeof transition !== "object" ||
+            Array.isArray(transition)
+          ) {
+            throw new TypeError(`batch[${index}] must be a transition object`);
+          }
+
+          const {
+            observation,
+            action,
+            oldLogProbability,
+            advantage,
+            returnValue
+          } = transition;
+          const encodedObservation = encodeObservation(observation);
+          if (!Number.isInteger(action) ||
+              observation.legalActions[action] !== true) {
+            throw new RangeError(`batch[${index}].action must be legal`);
+          }
+          if (!Number.isFinite(oldLogProbability)) {
+            throw new TypeError(
+              `batch[${index}].oldLogProbability must be finite`
+            );
+          }
+          if (!Number.isFinite(advantage)) {
+            throw new TypeError(`batch[${index}].advantage must be finite`);
+          }
+          if (!Number.isFinite(returnValue)) {
+            throw new TypeError(`batch[${index}].returnValue must be finite`);
+          }
+
+          return {
+            encodedObservation: Array.from(encodedObservation),
+            action,
+            oldLogProbability,
+            advantage,
+            returnValue
+          };
+        });
+        return tf.tidy(() => {
+          const observationBatch = tf.tensor2d(
+            trainingExamples.map(({ encodedObservation }) => encodedObservation),
+            [trainingExamples.length, observationInputSize]
+          );
+          const actionBatch = tf.tensor1d(
+            trainingExamples.map(({ action }) => action),
+            "int32"
+          );
+          const oldLogProbabilityBatch = tf.tensor1d(
+            trainingExamples.map(({ oldLogProbability }) => oldLogProbability)
+          );
+          const advantageBatch = tf.tensor1d(
+            trainingExamples.map(({ advantage }) => advantage)
+          );
+          const returnBatch = tf.tensor1d(
+            trainingExamples.map(({ returnValue }) => returnValue)
+          );
+          const metrics = calculateLoss(
+            observationBatch,
+            actionBatch,
+            oldLogProbabilityBatch,
+            advantageBatch,
+            returnBatch
+          );
+          const lossValues = {
+            loss: metrics.loss.dataSync()[0],
+            policyLoss: metrics.policyLoss.dataSync()[0],
+            valueLoss: metrics.valueLoss.dataSync()[0],
+            entropy: metrics.entropy.dataSync()[0]
+          };
+          optimizer.minimize(
+            () => calculateLoss(
+              observationBatch,
+              actionBatch,
+              oldLogProbabilityBatch,
+              advantageBatch,
+              returnBatch
+            ).loss,
+            false,
+            trainableVariables
+          );
+
+          return lossValues;
+        });
+      };
+
+      return { update, optimizer };
+    };
+
+    const ppoTrainer = createPpoTrainer(actorCriticModel, tf);
+
     const collectRollout = (config, actor, rolloutLength) => {
       environment.validateConfig(config);
 
@@ -1238,6 +1428,65 @@
         return "Actor tests passed.";
       })();
 
+      const ppoTrainerTestResult = (() => {
+        const observation = {
+          position: cellAt(10, 10),
+          goal: cellAt(11, 10),
+          legalActions: [false, true, false, false]
+        };
+        const decision = actor(observation);
+        const weightsBeforeUpdate = actorCriticModel.getWeights().map(
+          (weight) => Array.from(weight.dataSync())
+        );
+        const metrics = ppoTrainer.update([{
+          observation,
+          action: decision.action,
+          oldLogProbability: decision.logProbability,
+          advantage: 1,
+          returnValue: 1
+        }]);
+        const weightsAfterUpdate = actorCriticModel.getWeights().map(
+          (weight) => Array.from(weight.dataSync())
+        );
+
+        assertTest(
+          Object.values(metrics).every(Number.isFinite),
+          "PPO update should report finite loss and entropy metrics"
+        );
+        assertTest(
+          weightsBeforeUpdate.some((weights, weightIndex) =>
+            weights.some(
+              (weight, valueIndex) =>
+                weight !== weightsAfterUpdate[weightIndex][valueIndex]
+            )
+          ),
+          "PPO optimizer should update model weights"
+        );
+        assertThrows(
+          () => ppoTrainer.update([]),
+          TypeError,
+          "PPO update should reject an empty batch"
+        );
+        assertThrows(
+          () => ppoTrainer.update([{
+            observation,
+            action: actions.up,
+            oldLogProbability: 0,
+            advantage: 1,
+            returnValue: 1
+          }]),
+          RangeError,
+          "PPO update should reject an illegal recorded action"
+        );
+        assertThrows(
+          () => createPpoTrainer(actorCriticModel, tf, { clipRatio: 1 }),
+          RangeError,
+          "PPO trainer should reject a clip ratio outside (0, 1)"
+        );
+
+        return "PPO trainer tests passed.";
+      })();
+
       const actionLegalityTestResult = (() => {
         const testMaze = {
           horizontalWalls: Array.from(
@@ -1642,7 +1891,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     });
 
     window.addEventListener("load", () => {
