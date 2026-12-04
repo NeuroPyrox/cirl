@@ -37,6 +37,7 @@
   <p id="path-status" role="status">The shortest route will be shown when the page loads.</p>
   <p id="test-status" role="status">Tests will run when the page loads.</p>
 
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
   <script>
     const canvas = document.querySelector("#maze");
     const size = 30;
@@ -498,6 +499,136 @@
         }
       );
     };
+
+    const hiddenLayerSize = 64;
+    const createActorCriticModel = (tf) => {
+      if (
+        tf === null ||
+        typeof tf !== "object" ||
+        typeof tf.input !== "function" ||
+        typeof tf.layers?.dense !== "function" ||
+        typeof tf.model !== "function"
+      ) {
+        throw new TypeError("tf must provide the TensorFlow.js layers API");
+      }
+
+      const observationInput = tf.input({
+        shape: [observationInputSize],
+        name: "observation"
+      });
+      const firstHiddenLayer = tf.layers.dense({
+        units: hiddenLayerSize,
+        activation: "tanh",
+        name: "shared_hidden_1"
+      }).apply(observationInput);
+      const secondHiddenLayer = tf.layers.dense({
+        units: hiddenLayerSize,
+        activation: "tanh",
+        name: "shared_hidden_2"
+      }).apply(firstHiddenLayer);
+      const policyLogits = tf.layers.dense({
+        units: actionCount,
+        activation: "linear",
+        name: "policy_logits"
+      }).apply(secondHiddenLayer);
+      const valueEstimate = tf.layers.dense({
+        units: 1,
+        activation: "linear",
+        name: "value_estimate"
+      }).apply(secondHiddenLayer);
+
+      return tf.model({
+        inputs: observationInput,
+        outputs: [policyLogits, valueEstimate],
+        name: "actor_critic"
+      });
+    };
+
+    const actorCriticModel = createActorCriticModel(tf);
+
+    const createActor = (model, tf, random = Math.random) => {
+      if (model === null || typeof model?.predict !== "function") {
+        throw new TypeError("model must provide a predict function");
+      }
+      if (tf === null || typeof tf?.tidy !== "function" ||
+          typeof tf.tensor2d !== "function") {
+        throw new TypeError("tf must provide tidy and tensor2d functions");
+      }
+      if (typeof random !== "function") {
+        throw new TypeError("random must be a function");
+      }
+
+      return (observation) => {
+        const encodedObservation = encodeObservation(observation);
+        const prediction = tf.tidy(() => {
+          const [policyLogits, valueEstimate] = model.predict(
+            tf.tensor2d(
+              [Array.from(encodedObservation)],
+              [1, observationInputSize]
+            )
+          );
+          return {
+            policyLogits: Array.from(policyLogits.dataSync()),
+            valueEstimate: valueEstimate.dataSync()[0]
+          };
+        });
+
+        if (
+          prediction.policyLogits.length !== actionCount ||
+          prediction.policyLogits.some((logit) => !Number.isFinite(logit))
+        ) {
+          throw new TypeError("model must return four finite policy logits");
+        }
+        if (!Number.isFinite(prediction.valueEstimate)) {
+          throw new TypeError("model must return a finite value estimate");
+        }
+
+        const legalActions = Object.values(actions).filter(
+          (action) => observation.legalActions[action]
+        );
+        if (legalActions.length === 0) {
+          throw new RangeError("observation must include at least one legal action");
+        }
+
+        const maximumLogit = Math.max(
+          ...legalActions.map((action) => prediction.policyLogits[action])
+        );
+        const actionWeights = legalActions.map((action) => ({
+          action,
+          weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
+        }));
+        const totalWeight = actionWeights.reduce(
+          (total, { weight }) => total + weight,
+          0
+        );
+        const actionProbabilities = actionWeights.map(({ action, weight }) => ({
+          action,
+          probability: weight / totalWeight
+        }));
+        const lastPositiveProbability = actionProbabilities
+          .filter(({ probability }) => probability > 0)
+          .slice(-1)[0];
+
+        const sample = random();
+        if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+          throw new RangeError("random must return a value between 0 and 1");
+        }
+
+        let cumulativeProbability = 0;
+        const selectedAction = actionProbabilities.find(({ probability }) => {
+          cumulativeProbability += probability;
+          return sample < cumulativeProbability;
+        }) ?? lastPositiveProbability;
+
+        return {
+          action: selectedAction.action,
+          logProbability: Math.log(selectedAction.probability),
+          valueEstimate: prediction.valueEstimate
+        };
+      };
+    };
+
+    const actor = createActor(actorCriticModel, tf);
 
     const collectRollout = (config, actor, rolloutLength) => {
       environment.validateConfig(config);
@@ -973,6 +1104,140 @@
         return "Input encoding tests passed.";
       })();
 
+      const actorCriticModelTestResult = (() => {
+        const sharedLayers = actorCriticModel.layers.filter((layer) =>
+          layer.name.startsWith("shared_hidden_")
+        );
+        const prediction = tf.tidy(() => {
+          const [policyLogits, valueEstimate] = actorCriticModel.predict(
+            tf.zeros([1, observationInputSize])
+          );
+          return {
+            policyShape: policyLogits.shape,
+            valueShape: valueEstimate.shape,
+            policyIsFinite: Array.from(policyLogits.dataSync())
+              .every(Number.isFinite),
+            valueIsFinite: Array.from(valueEstimate.dataSync())
+              .every(Number.isFinite)
+          };
+        });
+
+        assertTest(
+          JSON.stringify(actorCriticModel.inputs[0].shape) ===
+            JSON.stringify([null, observationInputSize]),
+          "actor-critic model should accept one encoded observation per batch item"
+        );
+        assertTest(
+          sharedLayers.length === 2 &&
+            sharedLayers.every((layer) =>
+              layer.getConfig().units === hiddenLayerSize &&
+              layer.getConfig().activation === "tanh"
+            ),
+          "actor and critic should share two 64-unit tanh layers"
+        );
+        assertTest(
+          JSON.stringify(prediction.policyShape) ===
+            JSON.stringify([1, actionCount]) &&
+            JSON.stringify(prediction.valueShape) === JSON.stringify([1, 1]),
+          "actor-critic model should return action logits and one value per input"
+        );
+        assertTest(
+          prediction.policyIsFinite && prediction.valueIsFinite,
+          "actor-critic model should produce finite initial outputs"
+        );
+
+        return "Actor-critic model tests passed.";
+      })();
+
+      const actorTestResult = (() => {
+        let capturedInput;
+        const mockTf = {
+          tensor2d: (values, shape) => ({ values, shape }),
+          tidy: (callback) => callback()
+        };
+        const mockModel = {
+          predict: (input) => {
+            capturedInput = input;
+            return [
+              { dataSync: () => [100, 0, 0, -100] },
+              { dataSync: () => [1.25] }
+            ];
+          }
+        };
+        const observation = {
+          position: cellAt(5, 6),
+          goal: cellAt(20, 25),
+          legalActions: [false, true, true, false]
+        };
+        const sampleFirstAction = createActor(mockModel, mockTf, () => 0.1);
+        const firstDecision = sampleFirstAction(observation);
+        const sampleSecondAction = createActor(mockModel, mockTf, () => 0.75);
+        const secondDecision = sampleSecondAction(observation);
+
+        assertTest(
+          firstDecision.action === actions.right &&
+            secondDecision.action === actions.down,
+          "actor should sample from the softmax distribution over legal actions only"
+        );
+        assertTest(
+          Math.abs(firstDecision.logProbability - Math.log(0.5)) < 1e-12 &&
+            Math.abs(secondDecision.logProbability - Math.log(0.5)) < 1e-12 &&
+            firstDecision.valueEstimate === 1.25,
+          "actor should return the selected action log-probability and value estimate"
+        );
+        assertTest(
+          capturedInput.shape[0] === 1 &&
+            capturedInput.shape[1] === observationInputSize &&
+            capturedInput.values[0][observation.position] === 1 &&
+            capturedInput.values[0][size * size + observation.goal] === 1,
+          "actor should pass the encoded observation to the model"
+        );
+
+        const extremeLogitActor = createActor(
+          {
+            predict: () => [
+              { dataSync: () => [1000, -1000, 0, 500] },
+              { dataSync: () => [-2] }
+            ]
+          },
+          mockTf,
+          () => 0.999
+        );
+        const extremeLogitDecision = extremeLogitActor(observation);
+        assertTest(
+          extremeLogitDecision.action === actions.down &&
+            Number.isFinite(extremeLogitDecision.logProbability),
+          "actor should remain numerically stable with widely separated logits"
+        );
+        assertThrows(
+          () => createActor(mockModel, mockTf, () => 1)(observation),
+          RangeError,
+          "actor should reject random samples outside [0, 1)"
+        );
+        assertThrows(
+          () => sampleFirstAction({
+            ...observation,
+            legalActions: [false, false, false, false]
+          }),
+          RangeError,
+          "actor should reject observations with no legal actions"
+        );
+
+        const actualDecision = actor({
+          position: observation.position,
+          goal: observation.goal,
+          legalActions: observation.legalActions
+        });
+        assertTest(
+          observation.legalActions[actualDecision.action] === true &&
+            Number.isFinite(actualDecision.logProbability) &&
+            Number.isFinite(actualDecision.valueEstimate),
+          "actor should produce a valid decision from the TensorFlow.js model"
+        );
+
+        return "Actor tests passed.";
+      })();
+
       const actionLegalityTestResult = (() => {
         const testMaze = {
           horizontalWalls: Array.from(
@@ -1377,7 +1642,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     });
 
     window.addEventListener("load", () => {
