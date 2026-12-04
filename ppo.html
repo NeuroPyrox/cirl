@@ -40,117 +40,118 @@
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
   <script>
     const canvas = document.querySelector("#maze");
-    const size = 30;
-    const maxSteps = 2 * size * size;
-    const actions = Object.freeze({
-      up: 0,
-      right: 1,
-      down: 2,
-      left: 3
-    });
-
-    const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
-      if (!Number.isInteger(cellCount)) {
-        throw new TypeError("cellCount must be an integer");
-      }
-      if (cellCount < 2) {
-        throw new RangeError("cellCount must be at least 2");
-      }
-      if (
-        ![startRoll, goalRoll].every(
-          (roll) => Number.isFinite(roll) && roll >= 0 && roll < 1
-        )
-      ) {
-        throw new RangeError("random values must be between 0 and 1");
-      }
-
-      const start = Math.floor(startRoll * cellCount);
-      const goalOffset = 1 + Math.floor(goalRoll * (cellCount - 1));
-      return { start, goal: (start + goalOffset) % cellCount };
-    };
-
-    const generateMaze = (function() {
-      const createGrid = (rows, columns, value) =>
-        Array.from({ length: rows }, () => Array(columns).fill(value));
-
-      const createMaze = (size) => ({
-        size,
-        horizontalWalls: createGrid(size + 1, size, true),
-        verticalWalls: createGrid(size, size + 1, true),
-        visited: createGrid(size, size, false)
+    const mazeCode = (() => {
+      const size = 30;
+      const maxSteps = 2 * size * size;
+      const actions = Object.freeze({
+        up: 0,
+        right: 1,
+        down: 2,
+        left: 3
       });
 
-      const shuffle = (items, random = Math.random) => {
-        if (items.length === 0) {
-          return [];
+      const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
+        if (!Number.isInteger(cellCount)) {
+          throw new TypeError("cellCount must be an integer");
+        }
+        if (cellCount < 2) {
+          throw new RangeError("cellCount must be at least 2");
+        }
+        if (
+          ![startRoll, goalRoll].every(
+            (roll) => Number.isFinite(roll) && roll >= 0 && roll < 1
+          )
+        ) {
+          throw new RangeError("random values must be between 0 and 1");
         }
 
-        const randomIndex = Math.floor(random() * items.length);
-        const [selected] = items.filter((_, index) => index === randomIndex);
-        const remaining = items.filter((_, index) => index !== randomIndex);
-        return [selected, ...shuffle(remaining, random)];
+        const start = Math.floor(startRoll * cellCount);
+        const goalOffset = 1 + Math.floor(goalRoll * (cellCount - 1));
+        return { start, goal: (start + goalOffset) % cellCount };
       };
 
-      const neighborsOf = (x, y) => [
-        ["top", x, y - 1],
-        ["right", x + 1, y],
-        ["bottom", x, y + 1],
-        ["left", x - 1, y]
-      ];
+      const generateMaze = (function() {
+        const createGrid = (rows, columns, value) =>
+          Array.from({ length: rows }, () => Array(columns).fill(value));
 
-      const isInsideMaze = (size, x, y) =>
-        x >= 0 && x < size && y >= 0 && y < size;
+        const createMaze = (size) => ({
+          size,
+          horizontalWalls: createGrid(size + 1, size, true),
+          verticalWalls: createGrid(size, size + 1, true),
+          visited: createGrid(size, size, false)
+        });
 
-      const markVisited = (maze, x, y) => ({
-        ...maze,
-        visited: maze.visited.map((row, rowIndex) =>
-          rowIndex === y
-          ? row.map((cell, columnIndex) => columnIndex === x || cell)
-          : row
-        )
-      });
+        const shuffle = (items, random = Math.random) => {
+          if (items.length === 0) {
+            return [];
+          }
 
-      const openWall = (maze, direction, x, y) => {
-        const horizontal = direction === "top" || direction === "bottom";
-        const wallGrid = horizontal ? maze.horizontalWalls : maze.verticalWalls;
-        const wallY = direction === "top" ? y : direction === "bottom" ? y + 1 : y;
-        const wallX = direction === "left" ? x : direction === "right" ? x + 1 : x;
-        const updatedWalls = wallGrid.map((row, rowIndex) =>
-          rowIndex === wallY
-          ? row.map((wall, columnIndex) =>
-            columnIndex === wallX ? false : wall
+          const randomIndex = Math.floor(random() * items.length);
+          const [selected] = items.filter((_, index) => index === randomIndex);
+          const remaining = items.filter((_, index) => index !== randomIndex);
+          return [selected, ...shuffle(remaining, random)];
+        };
+
+        const neighborsOf = (x, y) => [
+          ["top", x, y - 1],
+          ["right", x + 1, y],
+          ["bottom", x, y + 1],
+          ["left", x - 1, y]
+        ];
+
+        const isInsideMaze = (size, x, y) =>
+          x >= 0 && x < size && y >= 0 && y < size;
+
+        const markVisited = (maze, x, y) => ({
+          ...maze,
+          visited: maze.visited.map((row, rowIndex) =>
+            rowIndex === y
+            ? row.map((cell, columnIndex) => columnIndex === x || cell)
+            : row
           )
-          : row
-        );
+        });
 
-        return horizontal
-          ? { ...maze, horizontalWalls: updatedWalls }
-          : { ...maze, verticalWalls: updatedWalls };
-      };
+        const openWall = (maze, direction, x, y) => {
+          const horizontal = direction === "top" || direction === "bottom";
+          const wallGrid = horizontal ? maze.horizontalWalls : maze.verticalWalls;
+          const wallY = direction === "top" ? y : direction === "bottom" ? y + 1 : y;
+          const wallX = direction === "left" ? x : direction === "right" ? x + 1 : x;
+          const updatedWalls = wallGrid.map((row, rowIndex) =>
+            rowIndex === wallY
+            ? row.map((wall, columnIndex) =>
+              columnIndex === wallX ? false : wall
+            )
+            : row
+          );
 
-      const generateFrom = (maze, x, y, random) => {
-        const visitedMaze = markVisited(maze, x, y);
+          return horizontal
+            ? { ...maze, horizontalWalls: updatedWalls }
+            : { ...maze, verticalWalls: updatedWalls };
+        };
 
-        return shuffle(neighborsOf(x, y), random).reduce(
-          (currentMaze, [direction, nextX, nextY]) => {
-            if (
-              !isInsideMaze(currentMaze.size, nextX, nextY) ||
-              currentMaze.visited[nextY][nextX]
-            ) {
-              return currentMaze;
-            }
+        const generateFrom = (maze, x, y, random) => {
+          const visitedMaze = markVisited(maze, x, y);
 
-            const carvedMaze = openWall(currentMaze, direction, x, y);
-            return generateFrom(carvedMaze, nextX, nextY, random);
-          },
-          visitedMaze
-        );
-      };
+          return shuffle(neighborsOf(x, y), random).reduce(
+            (currentMaze, [direction, nextX, nextY]) => {
+              if (
+                !isInsideMaze(currentMaze.size, nextX, nextY) ||
+                currentMaze.visited[nextY][nextX]
+              ) {
+                return currentMaze;
+              }
 
-      const generateMaze = (size, random = Math.random) =>
-        generateFrom(createMaze(size), 0, 0, random);
+              const carvedMaze = openWall(currentMaze, direction, x, y);
+              return generateFrom(carvedMaze, nextX, nextY, random);
+            },
+            visitedMaze
+          );
+        };
 
-      return generateMaze;
+        const generateMaze = (size, random = Math.random) =>
+          generateFrom(createMaze(size), 0, 0, random);
+
+        return generateMaze;
     })();
 
     const drawMaze = (() => {
@@ -459,438 +460,487 @@
       };
     })();
 
-    const actionCount = Object.keys(actions).length;
-    const observationInputSize = size * size * 2 + actionCount;
-    const encodeObservation = (observation) => {
-      if (
-        observation === null ||
-        typeof observation !== "object" ||
-        Array.isArray(observation)
-      ) {
-        throw new TypeError("observation must be an object");
-      }
-
-      environment.coordinatesOf(observation.position);
-      environment.coordinatesOf(observation.goal);
-      if (
-        !Array.isArray(observation.legalActions) ||
-        observation.legalActions.length !== actionCount
-      ) {
-        throw new TypeError(
-          `observation.legalActions must contain ${actionCount} values`
-        );
-      }
-      if (observation.legalActions.some((isLegal) => typeof isLegal !== "boolean")) {
-        throw new TypeError("observation.legalActions must contain booleans");
-      }
-
-      const cellCount = size * size;
-      const legalActionsOffset = cellCount * 2;
-      return Float32Array.from(
-        { length: observationInputSize },
-        (_, index) => {
-          if (index < cellCount) {
-            return Number(index === observation.position);
-          }
-          if (index < legalActionsOffset) {
-            return Number(index - cellCount === observation.goal);
-          }
-          return Number(observation.legalActions[index - legalActionsOffset]);
-        }
-      );
+    return {
+      size,
+      maxSteps,
+      actions,
+      endpointsFromRandomValues,
+      generateMaze,
+      drawMaze,
+      drawPath,
+      environment
     };
+    })();
 
-    const hiddenLayerSize = 64;
-    const createActorCriticModel = (tf) => {
-      if (
-        tf === null ||
-        typeof tf !== "object" ||
-        typeof tf.input !== "function" ||
-        typeof tf.layers?.dense !== "function" ||
-        typeof tf.model !== "function"
-      ) {
-        throw new TypeError("tf must provide the TensorFlow.js layers API");
-      }
-
-      const observationInput = tf.input({
-        shape: [observationInputSize],
-        name: "observation"
-      });
-      const firstHiddenLayer = tf.layers.dense({
-        units: hiddenLayerSize,
-        activation: "tanh",
-        name: "shared_hidden_1"
-      }).apply(observationInput);
-      const secondHiddenLayer = tf.layers.dense({
-        units: hiddenLayerSize,
-        activation: "tanh",
-        name: "shared_hidden_2"
-      }).apply(firstHiddenLayer);
-      const policyLogits = tf.layers.dense({
-        units: actionCount,
-        activation: "linear",
-        name: "policy_logits"
-      }).apply(secondHiddenLayer);
-      const valueEstimate = tf.layers.dense({
-        units: 1,
-        activation: "linear",
-        name: "value_estimate"
-      }).apply(secondHiddenLayer);
-
-      return tf.model({
-        inputs: observationInput,
-        outputs: [policyLogits, valueEstimate],
-        name: "actor_critic"
-      });
-    };
-
-    const actorCriticModel = createActorCriticModel(tf);
-
-    const createActor = (model, tf, random = Math.random) => {
-      if (model === null || typeof model?.predict !== "function") {
-        throw new TypeError("model must provide a predict function");
-      }
-      if (tf === null || typeof tf?.tidy !== "function" ||
-          typeof tf.tensor2d !== "function") {
-        throw new TypeError("tf must provide tidy and tensor2d functions");
-      }
-      if (typeof random !== "function") {
-        throw new TypeError("random must be a function");
-      }
-
-      return (observation) => {
-        const encodedObservation = encodeObservation(observation);
-        const prediction = tf.tidy(() => {
-          const [policyLogits, valueEstimate] = model.predict(
-            tf.tensor2d(
-              [Array.from(encodedObservation)],
-              [1, observationInputSize]
-            )
-          );
-          return {
-            policyLogits: Array.from(policyLogits.dataSync()),
-            valueEstimate: valueEstimate.dataSync()[0]
-          };
-        });
-
+    const aiCode = ((mazeCode, tf) => {
+      const { size, actions, environment } = mazeCode;
+      const actionCount = Object.keys(actions).length;
+      const observationInputSize = size * size * 2 + actionCount;
+      const encodeObservation = (observation) => {
         if (
-          prediction.policyLogits.length !== actionCount ||
-          prediction.policyLogits.some((logit) => !Number.isFinite(logit))
+          observation === null ||
+          typeof observation !== "object" ||
+          Array.isArray(observation)
         ) {
-          throw new TypeError("model must return four finite policy logits");
-        }
-        if (!Number.isFinite(prediction.valueEstimate)) {
-          throw new TypeError("model must return a finite value estimate");
+          throw new TypeError("observation must be an object");
         }
 
-        const legalActions = Object.values(actions).filter(
-          (action) => observation.legalActions[action]
+        environment.coordinatesOf(observation.position);
+        environment.coordinatesOf(observation.goal);
+        if (
+          !Array.isArray(observation.legalActions) ||
+          observation.legalActions.length !== actionCount
+        ) {
+          throw new TypeError(
+            `observation.legalActions must contain ${actionCount} values`
+          );
+        }
+        if (observation.legalActions.some((isLegal) => typeof isLegal !== "boolean")) {
+          throw new TypeError("observation.legalActions must contain booleans");
+        }
+
+        const cellCount = size * size;
+        const legalActionsOffset = cellCount * 2;
+        return Float32Array.from(
+          { length: observationInputSize },
+          (_, index) => {
+            if (index < cellCount) {
+              return Number(index === observation.position);
+            }
+            if (index < legalActionsOffset) {
+              return Number(index - cellCount === observation.goal);
+            }
+            return Number(observation.legalActions[index - legalActionsOffset]);
+          }
         );
-        if (legalActions.length === 0) {
-          throw new RangeError("observation must include at least one legal action");
+      };
+
+      const hiddenLayerSize = 64;
+      const createActorCriticModel = (tf) => {
+        if (
+          tf === null ||
+          typeof tf !== "object" ||
+          typeof tf.input !== "function" ||
+          typeof tf.layers?.dense !== "function" ||
+          typeof tf.model !== "function"
+        ) {
+          throw new TypeError("tf must provide the TensorFlow.js layers API");
         }
 
-        const maximumLogit = Math.max(
-          ...legalActions.map((action) => prediction.policyLogits[action])
-        );
-        const actionWeights = legalActions.map((action) => ({
-          action,
-          weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
-        }));
-        const totalWeight = actionWeights.reduce(
-          (total, { weight }) => total + weight,
-          0
-        );
-        const actionProbabilities = actionWeights.map(({ action, weight }) => ({
-          action,
-          probability: weight / totalWeight
-        }));
-        const lastPositiveProbability = actionProbabilities
-          .filter(({ probability }) => probability > 0)
-          .slice(-1)[0];
+        const observationInput = tf.input({
+          shape: [observationInputSize],
+          name: "observation"
+        });
+        const firstHiddenLayer = tf.layers.dense({
+          units: hiddenLayerSize,
+          activation: "tanh",
+          name: "shared_hidden_1"
+        }).apply(observationInput);
+        const secondHiddenLayer = tf.layers.dense({
+          units: hiddenLayerSize,
+          activation: "tanh",
+          name: "shared_hidden_2"
+        }).apply(firstHiddenLayer);
+        const policyLogits = tf.layers.dense({
+          units: actionCount,
+          activation: "linear",
+          name: "policy_logits"
+        }).apply(secondHiddenLayer);
+        const valueEstimate = tf.layers.dense({
+          units: 1,
+          activation: "linear",
+          name: "value_estimate"
+        }).apply(secondHiddenLayer);
 
-        const sample = random();
-        if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
-          throw new RangeError("random must return a value between 0 and 1");
+        return tf.model({
+          inputs: observationInput,
+          outputs: [policyLogits, valueEstimate],
+          name: "actor_critic"
+        });
+      };
+
+      const actorCriticModel = createActorCriticModel(tf);
+
+      const createActor = (model, tf, random = Math.random) => {
+        if (model === null || typeof model?.predict !== "function") {
+          throw new TypeError("model must provide a predict function");
+        }
+        if (tf === null || typeof tf?.tidy !== "function" ||
+            typeof tf.tensor2d !== "function") {
+          throw new TypeError("tf must provide tidy and tensor2d functions");
+        }
+        if (typeof random !== "function") {
+          throw new TypeError("random must be a function");
         }
 
-        let cumulativeProbability = 0;
-        const selectedAction = actionProbabilities.find(({ probability }) => {
-          cumulativeProbability += probability;
-          return sample < cumulativeProbability;
-        }) ?? lastPositiveProbability;
+        return (observation) => {
+          const encodedObservation = encodeObservation(observation);
+          const prediction = tf.tidy(() => {
+            const [policyLogits, valueEstimate] = model.predict(
+              tf.tensor2d(
+                [Array.from(encodedObservation)],
+                [1, observationInputSize]
+              )
+            );
+            return {
+              policyLogits: Array.from(policyLogits.dataSync()),
+              valueEstimate: valueEstimate.dataSync()[0]
+            };
+          });
 
-        return {
-          action: selectedAction.action,
-          logProbability: Math.log(selectedAction.probability),
-          valueEstimate: prediction.valueEstimate
+          if (
+            prediction.policyLogits.length !== actionCount ||
+            prediction.policyLogits.some((logit) => !Number.isFinite(logit))
+          ) {
+            throw new TypeError("model must return four finite policy logits");
+          }
+          if (!Number.isFinite(prediction.valueEstimate)) {
+            throw new TypeError("model must return a finite value estimate");
+          }
+
+          const legalActions = Object.values(actions).filter(
+            (action) => observation.legalActions[action]
+          );
+          if (legalActions.length === 0) {
+            throw new RangeError("observation must include at least one legal action");
+          }
+
+          const maximumLogit = Math.max(
+            ...legalActions.map((action) => prediction.policyLogits[action])
+          );
+          const actionWeights = legalActions.map((action) => ({
+            action,
+            weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
+          }));
+          const totalWeight = actionWeights.reduce(
+            (total, { weight }) => total + weight,
+            0
+          );
+          const actionProbabilities = actionWeights.map(({ action, weight }) => ({
+            action,
+            probability: weight / totalWeight
+          }));
+          const lastPositiveProbability = actionProbabilities
+            .filter(({ probability }) => probability > 0)
+            .slice(-1)[0];
+
+          const sample = random();
+          if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+            throw new RangeError("random must return a value between 0 and 1");
+          }
+
+          let cumulativeProbability = 0;
+          const selectedAction = actionProbabilities.find(({ probability }) => {
+            cumulativeProbability += probability;
+            return sample < cumulativeProbability;
+          }) ?? lastPositiveProbability;
+
+          return {
+            action: selectedAction.action,
+            logProbability: Math.log(selectedAction.probability),
+            valueEstimate: prediction.valueEstimate
+          };
         };
       };
-    };
 
-    const actor = createActor(actorCriticModel, tf);
+      const actor = createActor(actorCriticModel, tf);
 
-    const createPpoTrainer = (
-      model,
-      tf,
-      {
-        learningRate = 3e-4,
-        clipRatio = 0.2,
-        valueCoefficient = 0.5,
-        entropyCoefficient = 0.01
-      } = {}
-    ) => {
-      if (model === null || typeof model?.apply !== "function" ||
-          !Array.isArray(model.trainableWeights)) {
-        throw new TypeError("model must be a trainable TensorFlow.js model");
-      }
-      if (tf === null || typeof tf?.train?.adam !== "function" ||
-          typeof tf.tensor2d !== "function" || typeof tf.tensor1d !== "function") {
-        throw new TypeError("tf must provide TensorFlow.js training and tensor APIs");
-      }
-      if (!Number.isFinite(learningRate) || learningRate <= 0) {
-        throw new RangeError("learningRate must be a positive finite number");
-      }
-      if (!Number.isFinite(clipRatio) || clipRatio <= 0 || clipRatio >= 1) {
-        throw new RangeError("clipRatio must be between 0 and 1");
-      }
-      if (!Number.isFinite(valueCoefficient) || valueCoefficient < 0) {
-        throw new RangeError("valueCoefficient must be a non-negative finite number");
-      }
-      if (!Number.isFinite(entropyCoefficient) || entropyCoefficient < 0) {
-        throw new RangeError("entropyCoefficient must be a non-negative finite number");
-      }
-
-      const optimizer = tf.train.adam(learningRate);
-      const trainableVariables = model.trainableWeights.map(({ val }) => val);
-      const legalActionsOffset = size * size * 2;
-      const calculateLoss = (
-        observationBatch,
-        actionBatch,
-        oldLogProbabilityBatch,
-        advantageBatch,
-        returnBatch
+      const createPpoTrainer = (
+        model,
+        tf,
+        {
+          learningRate = 3e-4,
+          clipRatio = 0.2,
+          valueCoefficient = 0.5,
+          entropyCoefficient = 0.01
+        } = {}
       ) => {
-        const [policyLogits, valueOutput] = model.apply(
-          observationBatch,
-          { training: true }
-        );
-        const batchSize = observationBatch.shape[0];
-        const legalActionMask = observationBatch
-          .slice([0, legalActionsOffset], [batchSize, actionCount])
-          .greater(0.5);
-        const maskedLogits = tf.where(
-          legalActionMask,
-          policyLogits,
-          tf.fill([batchSize, actionCount], -1e9)
-        );
-        const logProbabilities = tf.logSoftmax(maskedLogits);
-        const actionOneHot = tf.oneHot(actionBatch, actionCount);
-        const newLogProbabilities = tf.sum(
-          tf.mul(logProbabilities, actionOneHot),
-          1
-        );
-        const probabilityRatios = tf.exp(
-          tf.sub(newLogProbabilities, oldLogProbabilityBatch)
-        );
-        const clippedRatios = tf.clipByValue(
-          probabilityRatios,
-          1 - clipRatio,
-          1 + clipRatio
-        );
-        const unclippedObjective = tf.mul(probabilityRatios, advantageBatch);
-        const clippedObjective = tf.mul(clippedRatios, advantageBatch);
-        const policyLoss = tf.neg(
-          tf.mean(tf.minimum(unclippedObjective, clippedObjective))
-        );
-        const predictedValues = tf.squeeze(valueOutput, [1]);
-        const valueLoss = tf.mean(
-          tf.square(tf.sub(predictedValues, returnBatch))
-        );
-        const probabilities = tf.exp(logProbabilities);
-        const entropy = tf.neg(
-          tf.mean(
-            tf.sum(tf.mul(probabilities, logProbabilities), 1)
-          )
-        );
-        const loss = tf.addN([
-          policyLoss,
-          tf.mul(valueLoss, valueCoefficient),
-          tf.mul(entropy, -entropyCoefficient)
-        ]);
-
-        return { loss, policyLoss, valueLoss, entropy };
-      };
-
-      const update = (batch) => {
-        if (!Array.isArray(batch) || batch.length === 0) {
-          throw new TypeError("batch must contain at least one transition");
+        if (model === null || typeof model?.apply !== "function" ||
+            !Array.isArray(model.trainableWeights)) {
+          throw new TypeError("model must be a trainable TensorFlow.js model");
+        }
+        if (tf === null || typeof tf?.train?.adam !== "function" ||
+            typeof tf.tensor2d !== "function" || typeof tf.tensor1d !== "function") {
+          throw new TypeError("tf must provide TensorFlow.js training and tensor APIs");
+        }
+        if (!Number.isFinite(learningRate) || learningRate <= 0) {
+          throw new RangeError("learningRate must be a positive finite number");
+        }
+        if (!Number.isFinite(clipRatio) || clipRatio <= 0 || clipRatio >= 1) {
+          throw new RangeError("clipRatio must be between 0 and 1");
+        }
+        if (!Number.isFinite(valueCoefficient) || valueCoefficient < 0) {
+          throw new RangeError("valueCoefficient must be a non-negative finite number");
+        }
+        if (!Number.isFinite(entropyCoefficient) || entropyCoefficient < 0) {
+          throw new RangeError("entropyCoefficient must be a non-negative finite number");
         }
 
-        const trainingExamples = batch.map((transition, index) => {
-          if (
-            transition === null ||
-            typeof transition !== "object" ||
-            Array.isArray(transition)
-          ) {
-            throw new TypeError(`batch[${index}] must be a transition object`);
-          }
-
-          const {
-            observation,
-            action,
-            oldLogProbability,
-            advantage,
-            returnValue
-          } = transition;
-          const encodedObservation = encodeObservation(observation);
-          if (!Number.isInteger(action) ||
-              observation.legalActions[action] !== true) {
-            throw new RangeError(`batch[${index}].action must be legal`);
-          }
-          if (!Number.isFinite(oldLogProbability)) {
-            throw new TypeError(
-              `batch[${index}].oldLogProbability must be finite`
-            );
-          }
-          if (!Number.isFinite(advantage)) {
-            throw new TypeError(`batch[${index}].advantage must be finite`);
-          }
-          if (!Number.isFinite(returnValue)) {
-            throw new TypeError(`batch[${index}].returnValue must be finite`);
-          }
-
-          return {
-            encodedObservation: Array.from(encodedObservation),
-            action,
-            oldLogProbability,
-            advantage,
-            returnValue
-          };
-        });
-        return tf.tidy(() => {
-          const observationBatch = tf.tensor2d(
-            trainingExamples.map(({ encodedObservation }) => encodedObservation),
-            [trainingExamples.length, observationInputSize]
-          );
-          const actionBatch = tf.tensor1d(
-            trainingExamples.map(({ action }) => action),
-            "int32"
-          );
-          const oldLogProbabilityBatch = tf.tensor1d(
-            trainingExamples.map(({ oldLogProbability }) => oldLogProbability)
-          );
-          const advantageBatch = tf.tensor1d(
-            trainingExamples.map(({ advantage }) => advantage)
-          );
-          const returnBatch = tf.tensor1d(
-            trainingExamples.map(({ returnValue }) => returnValue)
-          );
-          const metrics = calculateLoss(
+        const optimizer = tf.train.adam(learningRate);
+        const trainableVariables = model.trainableWeights.map(({ val }) => val);
+        const legalActionsOffset = size * size * 2;
+        const calculateLoss = (
+          observationBatch,
+          actionBatch,
+          oldLogProbabilityBatch,
+          advantageBatch,
+          returnBatch
+        ) => {
+          const [policyLogits, valueOutput] = model.apply(
             observationBatch,
-            actionBatch,
-            oldLogProbabilityBatch,
-            advantageBatch,
-            returnBatch
+            { training: true }
           );
-          const lossValues = {
-            loss: metrics.loss.dataSync()[0],
-            policyLoss: metrics.policyLoss.dataSync()[0],
-            valueLoss: metrics.valueLoss.dataSync()[0],
-            entropy: metrics.entropy.dataSync()[0]
-          };
-          optimizer.minimize(
-            () => calculateLoss(
+          const batchSize = observationBatch.shape[0];
+          const legalActionMask = observationBatch
+            .slice([0, legalActionsOffset], [batchSize, actionCount])
+            .greater(0.5);
+          const maskedLogits = tf.where(
+            legalActionMask,
+            policyLogits,
+            tf.fill([batchSize, actionCount], -1e9)
+          );
+          const logProbabilities = tf.logSoftmax(maskedLogits);
+          const actionOneHot = tf.oneHot(actionBatch, actionCount);
+          const newLogProbabilities = tf.sum(
+            tf.mul(logProbabilities, actionOneHot),
+            1
+          );
+          const probabilityRatios = tf.exp(
+            tf.sub(newLogProbabilities, oldLogProbabilityBatch)
+          );
+          const clippedRatios = tf.clipByValue(
+            probabilityRatios,
+            1 - clipRatio,
+            1 + clipRatio
+          );
+          const unclippedObjective = tf.mul(probabilityRatios, advantageBatch);
+          const clippedObjective = tf.mul(clippedRatios, advantageBatch);
+          const policyLoss = tf.neg(
+            tf.mean(tf.minimum(unclippedObjective, clippedObjective))
+          );
+          const predictedValues = tf.squeeze(valueOutput, [1]);
+          const valueLoss = tf.mean(
+            tf.square(tf.sub(predictedValues, returnBatch))
+          );
+          const probabilities = tf.exp(logProbabilities);
+          const entropy = tf.neg(
+            tf.mean(
+              tf.sum(tf.mul(probabilities, logProbabilities), 1)
+            )
+          );
+          const loss = tf.addN([
+            policyLoss,
+            tf.mul(valueLoss, valueCoefficient),
+            tf.mul(entropy, -entropyCoefficient)
+          ]);
+
+          return { loss, policyLoss, valueLoss, entropy };
+        };
+
+        const update = (batch) => {
+          if (!Array.isArray(batch) || batch.length === 0) {
+            throw new TypeError("batch must contain at least one transition");
+          }
+
+          const trainingExamples = batch.map((transition, index) => {
+            if (
+              transition === null ||
+              typeof transition !== "object" ||
+              Array.isArray(transition)
+            ) {
+              throw new TypeError(`batch[${index}] must be a transition object`);
+            }
+
+            const {
+              observation,
+              action,
+              oldLogProbability,
+              advantage,
+              returnValue
+            } = transition;
+            const encodedObservation = encodeObservation(observation);
+            if (!Number.isInteger(action) ||
+                observation.legalActions[action] !== true) {
+              throw new RangeError(`batch[${index}].action must be legal`);
+            }
+            if (!Number.isFinite(oldLogProbability)) {
+              throw new TypeError(
+                `batch[${index}].oldLogProbability must be finite`
+              );
+            }
+            if (!Number.isFinite(advantage)) {
+              throw new TypeError(`batch[${index}].advantage must be finite`);
+            }
+            if (!Number.isFinite(returnValue)) {
+              throw new TypeError(`batch[${index}].returnValue must be finite`);
+            }
+
+            return {
+              encodedObservation: Array.from(encodedObservation),
+              action,
+              oldLogProbability,
+              advantage,
+              returnValue
+            };
+          });
+          return tf.tidy(() => {
+            const observationBatch = tf.tensor2d(
+              trainingExamples.map(({ encodedObservation }) => encodedObservation),
+              [trainingExamples.length, observationInputSize]
+            );
+            const actionBatch = tf.tensor1d(
+              trainingExamples.map(({ action }) => action),
+              "int32"
+            );
+            const oldLogProbabilityBatch = tf.tensor1d(
+              trainingExamples.map(({ oldLogProbability }) => oldLogProbability)
+            );
+            const advantageBatch = tf.tensor1d(
+              trainingExamples.map(({ advantage }) => advantage)
+            );
+            const returnBatch = tf.tensor1d(
+              trainingExamples.map(({ returnValue }) => returnValue)
+            );
+            const metrics = calculateLoss(
               observationBatch,
               actionBatch,
               oldLogProbabilityBatch,
               advantageBatch,
               returnBatch
-            ).loss,
-            false,
-            trainableVariables
-          );
+            );
+            const lossValues = {
+              loss: metrics.loss.dataSync()[0],
+              policyLoss: metrics.policyLoss.dataSync()[0],
+              valueLoss: metrics.valueLoss.dataSync()[0],
+              entropy: metrics.entropy.dataSync()[0]
+            };
+            optimizer.minimize(
+              () => calculateLoss(
+                observationBatch,
+                actionBatch,
+                oldLogProbabilityBatch,
+                advantageBatch,
+                returnBatch
+              ).loss,
+              false,
+              trainableVariables
+            );
 
-          return lossValues;
-        });
+            return lossValues;
+          });
+        };
+
+        return { update, optimizer };
       };
 
-      return { update, optimizer };
-    };
+      const ppoTrainer = createPpoTrainer(actorCriticModel, tf);
 
-    const ppoTrainer = createPpoTrainer(actorCriticModel, tf);
+      const collectRollout = (config, actor, rolloutLength) => {
+        environment.validateConfig(config);
 
-    const collectRollout = (config, actor, rolloutLength) => {
-      environment.validateConfig(config);
-
-      if (typeof actor !== "function") {
-        throw new TypeError("actor must be a function");
-      }
-      if (!Number.isInteger(rolloutLength)) {
-        throw new TypeError("rolloutLength must be an integer");
-      }
-      if (rolloutLength <= 0) {
-        throw new RangeError("rolloutLength must be greater than 0");
-      }
-
-      const { transitions } = Array.from({ length: rolloutLength }).reduce(
-        (rollout, _) => {
-          const observation = environment.getObservation(config, rollout.state);
-          const decision = actor(observation);
-          if (
-            decision === null ||
-            typeof decision !== "object" ||
-            Array.isArray(decision)
-          ) {
-            throw new TypeError("actor must return a decision object");
-          }
-
-          const { action, logProbability, valueEstimate } = decision;
-          if (!Number.isInteger(action)) {
-            throw new TypeError("actor action must be an integer");
-          }
-          if (
-            typeof logProbability !== "number" ||
-            !Number.isFinite(logProbability)
-          ) {
-            throw new TypeError("actor logProbability must be a finite number");
-          }
-          if (
-            typeof valueEstimate !== "number" ||
-            !Number.isFinite(valueEstimate)
-          ) {
-            throw new TypeError("actor valueEstimate must be a finite number");
-          }
-
-          const result = environment.step(config, rollout.state, action);
-          const transition = {
-            observation,
-            action,
-            reward: result.reward,
-            nextObservation: result.observation,
-            terminated: result.terminated,
-            truncated: result.truncated,
-            oldLogProbability: logProbability,
-            oldValueEstimate: valueEstimate
-          };
-
-          return {
-            state: result.terminated || result.truncated
-              ? environment.createInitialState(config)
-              : result.state,
-            transitions: [...rollout.transitions, transition]
-          };
-        },
-        {
-          state: environment.createInitialState(config),
-          transitions: []
+        if (typeof actor !== "function") {
+          throw new TypeError("actor must be a function");
         }
-      );
+        if (!Number.isInteger(rolloutLength)) {
+          throw new TypeError("rolloutLength must be an integer");
+        }
+        if (rolloutLength <= 0) {
+          throw new RangeError("rolloutLength must be greater than 0");
+        }
 
-      return transitions;
-    };
+        const { transitions } = Array.from({ length: rolloutLength }).reduce(
+          (rollout, _) => {
+            const observation = environment.getObservation(config, rollout.state);
+            const decision = actor(observation);
+            if (
+              decision === null ||
+              typeof decision !== "object" ||
+              Array.isArray(decision)
+            ) {
+              throw new TypeError("actor must return a decision object");
+            }
 
-    const test = (() => {
+            const { action, logProbability, valueEstimate } = decision;
+            if (!Number.isInteger(action)) {
+              throw new TypeError("actor action must be an integer");
+            }
+            if (
+              typeof logProbability !== "number" ||
+              !Number.isFinite(logProbability)
+            ) {
+              throw new TypeError("actor logProbability must be a finite number");
+            }
+            if (
+              typeof valueEstimate !== "number" ||
+              !Number.isFinite(valueEstimate)
+            ) {
+              throw new TypeError("actor valueEstimate must be a finite number");
+            }
+
+            const result = environment.step(config, rollout.state, action);
+            const transition = {
+              observation,
+              action,
+              reward: result.reward,
+              nextObservation: result.observation,
+              terminated: result.terminated,
+              truncated: result.truncated,
+              oldLogProbability: logProbability,
+              oldValueEstimate: valueEstimate
+            };
+
+            return {
+              state: result.terminated || result.truncated
+                ? environment.createInitialState(config)
+                : result.state,
+              transitions: [...rollout.transitions, transition]
+            };
+          },
+          {
+            state: environment.createInitialState(config),
+            transitions: []
+          }
+        );
+
+        return transitions;
+      };
+
+      return {
+        actionCount,
+        observationInputSize,
+        hiddenLayerSize,
+        encodeObservation,
+        createActorCriticModel,
+        actorCriticModel,
+        createActor,
+        actor,
+        createPpoTrainer,
+        ppoTrainer,
+        collectRollout
+      };
+    })(mazeCode, tf);
+
+    const test = (mazeCode, aiCode) => {
+      const {
+        size,
+        maxSteps,
+        actions,
+        endpointsFromRandomValues,
+        generateMaze,
+        environment
+      } = mazeCode;
+      const {
+        actionCount,
+        observationInputSize,
+        hiddenLayerSize,
+        encodeObservation,
+        actorCriticModel,
+        actor,
+        createActor,
+        ppoTrainer,
+        createPpoTrainer,
+        collectRollout
+      } = aiCode;
       const maze = generateMaze(size);
       const {
         coordinatesOf,
@@ -1892,32 +1942,32 @@
       })();
 
       return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
-    });
+    };
 
     window.addEventListener("load", () => {
       const status = document.querySelector("#test-status");
       try {
-        status.textContent = test();
+        status.textContent = test(mazeCode, aiCode);
       } catch (error) {
         status.textContent = `Page tests failed: ${error.message}`;
         throw error;
       }
     });
 
-    const maze = generateMaze(size);
-    const { start, goal } = endpointsFromRandomValues(
-      size * size,
+    const maze = mazeCode.generateMaze(mazeCode.size);
+    const { start, goal } = mazeCode.endpointsFromRandomValues(
+      mazeCode.size * mazeCode.size,
       Math.random(),
       Math.random()
     );
-    const path = environment.shortestPath(maze, start, goal);
+    const path = mazeCode.environment.shortestPath(maze, start, goal);
     if (path === null) {
       throw new Error("Generated maze has no route between the selected endpoints");
     }
 
     const context = canvas.getContext("2d");
-    drawMaze(context, maze, canvas.width);
-    drawPath(context, maze, canvas.width, path);
+    mazeCode.drawMaze(context, maze, canvas.width);
+    mazeCode.drawPath(context, maze, canvas.width, path);
     document.querySelector("#path-status").textContent =
       `Shortest path: ${path.length - 1} moves (start cell ${start}, goal cell ${goal}).`;
   </script>
