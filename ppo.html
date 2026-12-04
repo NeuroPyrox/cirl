@@ -561,6 +561,34 @@
 
       const actorCriticModel = createActorCriticModel(tf);
 
+      const predict = (model, tf, observation) => {
+        const encodedObservation = encodeObservation(observation);
+        const prediction = tf.tidy(() => {
+          const [policyLogits, valueEstimate] = model.predict(
+            tf.tensor2d(
+              [Array.from(encodedObservation)],
+              [1, observationInputSize]
+            )
+          );
+          return {
+            policyLogits: Array.from(policyLogits.dataSync()),
+            valueEstimate: valueEstimate.dataSync()[0]
+          };
+        });
+
+        if (
+          prediction.policyLogits.length !== actionCount ||
+          prediction.policyLogits.some((logit) => !Number.isFinite(logit))
+        ) {
+          throw new TypeError("model must return four finite policy logits");
+        }
+        if (!Number.isFinite(prediction.valueEstimate)) {
+          throw new TypeError("model must return a finite value estimate");
+        }
+
+        return prediction;
+      };
+
       const createActor = (model, tf, random = Math.random) => {
         if (model === null || typeof model?.predict !== "function") {
           throw new TypeError("model must provide a predict function");
@@ -574,29 +602,7 @@
         }
 
         return (observation) => {
-          const encodedObservation = encodeObservation(observation);
-          const prediction = tf.tidy(() => {
-            const [policyLogits, valueEstimate] = model.predict(
-              tf.tensor2d(
-                [Array.from(encodedObservation)],
-                [1, observationInputSize]
-              )
-            );
-            return {
-              policyLogits: Array.from(policyLogits.dataSync()),
-              valueEstimate: valueEstimate.dataSync()[0]
-            };
-          });
-
-          if (
-            prediction.policyLogits.length !== actionCount ||
-            prediction.policyLogits.some((logit) => !Number.isFinite(logit))
-          ) {
-            throw new TypeError("model must return four finite policy logits");
-          }
-          if (!Number.isFinite(prediction.valueEstimate)) {
-            throw new TypeError("model must return a finite value estimate");
-          }
+          const prediction = predict(model, tf, observation);
 
           const legalActions = Object.values(actions).filter(
             (action) => observation.legalActions[action]
@@ -644,6 +650,8 @@
       };
 
       const actor = createActor(actorCriticModel, tf);
+      const estimateValue = (observation) =>
+        predict(actorCriticModel, tf, observation).valueEstimate;
 
       const createPpoTrainer = (
         model,
@@ -684,7 +692,7 @@
           actionBatch,
           oldLogProbabilityBatch,
           advantageBatch,
-          returnBatch
+          targetReturnBatch
         ) => {
           const [policyLogits, valueOutput] = model.apply(
             observationBatch,
@@ -720,7 +728,7 @@
           );
           const predictedValues = tf.squeeze(valueOutput, [1]);
           const valueLoss = tf.mean(
-            tf.square(tf.sub(predictedValues, returnBatch))
+            tf.square(tf.sub(predictedValues, targetReturnBatch))
           );
           const probabilities = tf.exp(logProbabilities);
           const entropy = tf.neg(
@@ -756,7 +764,7 @@
               action,
               oldLogProbability,
               advantage,
-              returnValue
+              targetReturn
             } = transition;
             const encodedObservation = encodeObservation(observation);
             if (!Number.isInteger(action) ||
@@ -771,8 +779,8 @@
             if (!Number.isFinite(advantage)) {
               throw new TypeError(`batch[${index}].advantage must be finite`);
             }
-            if (!Number.isFinite(returnValue)) {
-              throw new TypeError(`batch[${index}].returnValue must be finite`);
+            if (!Number.isFinite(targetReturn)) {
+              throw new TypeError(`batch[${index}].targetReturn must be finite`);
             }
 
             return {
@@ -780,7 +788,7 @@
               action,
               oldLogProbability,
               advantage,
-              returnValue
+              targetReturn
             };
           });
           return tf.tidy(() => {
@@ -798,15 +806,15 @@
             const advantageBatch = tf.tensor1d(
               trainingExamples.map(({ advantage }) => advantage)
             );
-            const returnBatch = tf.tensor1d(
-              trainingExamples.map(({ returnValue }) => returnValue)
+            const targetReturnBatch = tf.tensor1d(
+              trainingExamples.map(({ targetReturn }) => targetReturn)
             );
             const metrics = calculateLoss(
               observationBatch,
               actionBatch,
               oldLogProbabilityBatch,
               advantageBatch,
-              returnBatch
+              targetReturnBatch
             );
             const lossValues = {
               loss: metrics.loss.dataSync()[0],
@@ -820,7 +828,7 @@
                 actionBatch,
                 oldLogProbabilityBatch,
                 advantageBatch,
-                returnBatch
+                targetReturnBatch
               ).loss,
               false,
               trainableVariables
@@ -905,18 +913,108 @@
         return transitions;
       };
 
+      const calculateAdvantagesAndReturns = (
+        transitions,
+        valueEstimator,
+        gamma = 0.99,
+        lambda = 0.95
+      ) => {
+        if (!Array.isArray(transitions)) {
+          throw new TypeError("transitions must be an array");
+        }
+        if (typeof valueEstimator !== "function") {
+          throw new TypeError("valueEstimator must be a function");
+        }
+        if (!Number.isFinite(gamma) || gamma < 0 || gamma > 1) {
+          throw new RangeError("gamma must be between 0 and 1");
+        }
+        if (!Number.isFinite(lambda) || lambda < 0 || lambda > 1) {
+          throw new RangeError("lambda must be between 0 and 1");
+        }
+
+        const validatedTransitions = transitions.map((transition, index) => {
+          if (
+            transition === null ||
+            typeof transition !== "object" ||
+            Array.isArray(transition)
+          ) {
+            throw new TypeError(`transitions[${index}] must be an object`);
+          }
+          if (typeof transition.terminated !== "boolean" ||
+              typeof transition.truncated !== "boolean") {
+            throw new TypeError(
+              `transitions[${index}] must include boolean episode flags`
+            );
+          }
+          if (!Number.isFinite(transition.reward)) {
+            throw new TypeError(`transitions[${index}].reward must be finite`);
+          }
+          if (!Number.isFinite(transition.oldValueEstimate)) {
+            throw new TypeError(
+              `transitions[${index}].oldValueEstimate must be finite`
+            );
+          }
+          if (
+            transition.nextObservation === null ||
+            typeof transition.nextObservation !== "object"
+          ) {
+            throw new TypeError(
+              `transitions[${index}].nextObservation must be an object`
+            );
+          }
+
+          const nextValueEstimate = transition.terminated
+            ? 0
+            : valueEstimator(transition.nextObservation);
+          if (!Number.isFinite(nextValueEstimate)) {
+            throw new TypeError(
+              `valueEstimator must return a finite value for transition ${index}`
+            );
+          }
+
+          return { ...transition, nextValueEstimate };
+        });
+
+        return validatedTransitions.reduceRight(
+          (result, transition) => {
+            const episodeEnded = transition.terminated || transition.truncated;
+            const temporalDifference =
+              transition.reward +
+              gamma * transition.nextValueEstimate -
+              transition.oldValueEstimate;
+            const advantage =
+              temporalDifference +
+              (episodeEnded ? 0 : gamma * lambda * result.nextAdvantage);
+            const enrichedTransition = {
+              ...transition,
+              advantage,
+              targetReturn: advantage + transition.oldValueEstimate
+            };
+
+            return {
+              nextAdvantage: advantage,
+              transitions: [enrichedTransition, ...result.transitions]
+            };
+          },
+          { nextAdvantage: 0, transitions: [] }
+        ).transitions;
+      };
+
       return {
         actionCount,
         observationInputSize,
         hiddenLayerSize,
         encodeObservation,
+        predict,
         createActorCriticModel,
         actorCriticModel,
         createActor,
         actor,
+        estimateValue,
         createPpoTrainer,
         ppoTrainer,
-        collectRollout
+        collectRollout,
+        calculateAdvantagesAndReturns
       };
     })(mazeCode, tf);
 
@@ -934,12 +1032,16 @@
         observationInputSize,
         hiddenLayerSize,
         encodeObservation,
+        predict,
+        createActorCriticModel,
         actorCriticModel,
         actor,
         createActor,
+        estimateValue,
         ppoTrainer,
         createPpoTrainer,
-        collectRollout
+        collectRollout,
+        calculateAdvantagesAndReturns
       } = aiCode;
       const maze = generateMaze(size);
       const {
@@ -1291,6 +1393,144 @@
         return "Rollout collection tests passed.";
       })();
 
+      const advantageTestResult = (() => {
+        const transition = ({
+          reward,
+          oldValueEstimate,
+          nextPosition,
+          terminated = false,
+          truncated = false
+        }) => ({
+          observation: { position: cellAt(5, 5), goal: cellAt(6, 6), legalActions: [true, false, false, false] },
+          action: actions.up,
+          reward,
+          nextObservation: {
+            position: nextPosition,
+            goal: cellAt(6, 6),
+            legalActions: [false, true, false, false]
+          },
+          terminated,
+          truncated,
+          oldLogProbability: -0.5,
+          oldValueEstimate
+        });
+        const valueEstimator = (observation) =>
+          ({ [cellAt(5, 6)]: 0.8, [cellAt(6, 6)]: 1.5 }[observation.position] ?? 0);
+        const gamma = 0.9;
+        const lambda = 0.8;
+
+        const rolloutCutoffTransition = transition({
+          reward: 1,
+          oldValueEstimate: 0.5,
+          nextPosition: cellAt(5, 6)
+        });
+        const cutoffResult = calculateAdvantagesAndReturns(
+          [rolloutCutoffTransition],
+          valueEstimator,
+          gamma,
+          lambda
+        );
+        assertTest(
+          Math.abs(cutoffResult[0].advantage - 1.22) < 1e-12 &&
+            Math.abs(cutoffResult[0].targetReturn - 1.72) < 1e-12,
+          "GAE should bootstrap the next value when a rollout ends mid-episode"
+        );
+        assertTest(
+          !("advantage" in rolloutCutoffTransition) &&
+            cutoffResult[0] !== rolloutCutoffTransition,
+          "GAE should return enriched transitions without mutating its inputs"
+        );
+
+        const terminalResult = calculateAdvantagesAndReturns(
+          [transition({
+            reward: 2,
+            oldValueEstimate: 0.5,
+            nextPosition: cellAt(6, 6),
+            terminated: true
+          })],
+          () => {
+            throw new Error("terminal transitions should not bootstrap");
+          },
+          gamma,
+          lambda
+        );
+        assertTest(
+          terminalResult[0].advantage === 1.5 &&
+            terminalResult[0].targetReturn === 2,
+          "GAE should use zero bootstrap at a true terminal"
+        );
+
+        const truncatedResult = calculateAdvantagesAndReturns(
+          [
+            transition({
+              reward: 1,
+              oldValueEstimate: 0.5,
+              nextPosition: cellAt(5, 6),
+              truncated: true
+            }),
+            transition({
+              reward: 3,
+              oldValueEstimate: 1,
+              nextPosition: cellAt(6, 6),
+              terminated: true
+            })
+          ],
+          valueEstimator,
+          gamma,
+          lambda
+        );
+        assertTest(
+          Math.abs(truncatedResult[0].advantage - 1.22) < 1e-12 &&
+            truncatedResult[1].advantage === 2,
+          "GAE should bootstrap truncations but stop advantage flow across resets"
+        );
+
+        const recursiveResult = calculateAdvantagesAndReturns(
+          [
+            transition({
+              reward: 1,
+              oldValueEstimate: 0.5,
+              nextPosition: cellAt(5, 6)
+            }),
+            transition({
+              reward: 2,
+              oldValueEstimate: 0.8,
+              nextPosition: cellAt(6, 6),
+              terminated: true
+            })
+          ],
+          valueEstimator,
+          gamma,
+          lambda
+        );
+        assertTest(
+          Math.abs(recursiveResult[0].advantage - 2.084) < 1e-12 &&
+            recursiveResult[1].advantage === 1.2,
+          "GAE should recursively combine temporal-difference errors within an episode"
+        );
+        assertThrows(
+          () => calculateAdvantagesAndReturns([], null),
+          TypeError,
+          "GAE should require a value estimator"
+        );
+        assertThrows(
+          () => calculateAdvantagesAndReturns([], valueEstimator, 1.1),
+          RangeError,
+          "GAE should reject gamma outside [0, 1]"
+        );
+
+        const actualValueEstimate = estimateValue({
+          position: cellAt(5, 5),
+          goal: cellAt(6, 6),
+          legalActions: [true, false, false, false]
+        });
+        assertTest(
+          Number.isFinite(actualValueEstimate),
+          "the actor-critic model should estimate a finite bootstrap value"
+        );
+        return "Advantage and return tests passed.";
+      })();
+
       const inputEncodingTestResult = (() => {
         const position = cellAt(7, 12);
         const goal = cellAt(29, 29);
@@ -1479,23 +1719,26 @@
       })();
 
       const ppoTrainerTestResult = (() => {
+        const testModel = createActorCriticModel(tf);
+        const testTrainer = createPpoTrainer(testModel, tf);
+        const testActor = createActor(testModel, tf, () => 0.5);
         const observation = {
           position: cellAt(10, 10),
           goal: cellAt(11, 10),
           legalActions: [false, true, false, false]
         };
-        const decision = actor(observation);
-        const weightsBeforeUpdate = actorCriticModel.getWeights().map(
+        const decision = testActor(observation);
+        const weightsBeforeUpdate = testModel.getWeights().map(
           (weight) => Array.from(weight.dataSync())
         );
-        const metrics = ppoTrainer.update([{
+        const metrics = testTrainer.update([{
           observation,
           action: decision.action,
           oldLogProbability: decision.logProbability,
           advantage: 1,
-          returnValue: 1
+          targetReturn: 1
         }]);
-        const weightsAfterUpdate = actorCriticModel.getWeights().map(
+        const weightsAfterUpdate = testModel.getWeights().map(
           (weight) => Array.from(weight.dataSync())
         );
 
@@ -1513,27 +1756,29 @@
           "PPO optimizer should update model weights"
         );
         assertThrows(
-          () => ppoTrainer.update([]),
+          () => testTrainer.update([]),
           TypeError,
           "PPO update should reject an empty batch"
         );
         assertThrows(
-          () => ppoTrainer.update([{
+          () => testTrainer.update([{
             observation,
             action: actions.up,
             oldLogProbability: 0,
             advantage: 1,
-            returnValue: 1
+            targetReturn: 1
           }]),
           RangeError,
           "PPO update should reject an illegal recorded action"
         );
         assertThrows(
-          () => createPpoTrainer(actorCriticModel, tf, { clipRatio: 1 }),
+          () => createPpoTrainer(testModel, tf, { clipRatio: 1 }),
           RangeError,
           "PPO trainer should reject a clip ratio outside (0, 1)"
         );
 
+        testTrainer.optimizer.dispose();
+        testModel.dispose();
         return "PPO trainer tests passed.";
       })();
 
@@ -1941,7 +2186,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${advantageTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     };
 
     window.addEventListener("load", () => {
