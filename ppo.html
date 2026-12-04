@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Rational Solved</title>
+  <title>Proximal Policy Optimization</title>
   <style>
     body {
       display: grid;
@@ -458,6 +458,117 @@
       };
     })();
 
+    const actionCount = Object.keys(actions).length;
+    const observationInputSize = size * size * 2 + actionCount;
+    const encodeObservation = (observation) => {
+      if (
+        observation === null ||
+        typeof observation !== "object" ||
+        Array.isArray(observation)
+      ) {
+        throw new TypeError("observation must be an object");
+      }
+
+      environment.coordinatesOf(observation.position);
+      environment.coordinatesOf(observation.goal);
+      if (
+        !Array.isArray(observation.legalActions) ||
+        observation.legalActions.length !== actionCount
+      ) {
+        throw new TypeError(
+          `observation.legalActions must contain ${actionCount} values`
+        );
+      }
+      if (observation.legalActions.some((isLegal) => typeof isLegal !== "boolean")) {
+        throw new TypeError("observation.legalActions must contain booleans");
+      }
+
+      const cellCount = size * size;
+      const legalActionsOffset = cellCount * 2;
+      return Float32Array.from(
+        { length: observationInputSize },
+        (_, index) => {
+          if (index < cellCount) {
+            return Number(index === observation.position);
+          }
+          if (index < legalActionsOffset) {
+            return Number(index - cellCount === observation.goal);
+          }
+          return Number(observation.legalActions[index - legalActionsOffset]);
+        }
+      );
+    };
+
+    const collectRollout = (config, actor, rolloutLength) => {
+      environment.validateConfig(config);
+
+      if (typeof actor !== "function") {
+        throw new TypeError("actor must be a function");
+      }
+      if (!Number.isInteger(rolloutLength)) {
+        throw new TypeError("rolloutLength must be an integer");
+      }
+      if (rolloutLength <= 0) {
+        throw new RangeError("rolloutLength must be greater than 0");
+      }
+
+      const { transitions } = Array.from({ length: rolloutLength }).reduce(
+        (rollout, _) => {
+          const observation = environment.getObservation(config, rollout.state);
+          const decision = actor(observation);
+          if (
+            decision === null ||
+            typeof decision !== "object" ||
+            Array.isArray(decision)
+          ) {
+            throw new TypeError("actor must return a decision object");
+          }
+
+          const { action, logProbability, valueEstimate } = decision;
+          if (!Number.isInteger(action)) {
+            throw new TypeError("actor action must be an integer");
+          }
+          if (
+            typeof logProbability !== "number" ||
+            !Number.isFinite(logProbability)
+          ) {
+            throw new TypeError("actor logProbability must be a finite number");
+          }
+          if (
+            typeof valueEstimate !== "number" ||
+            !Number.isFinite(valueEstimate)
+          ) {
+            throw new TypeError("actor valueEstimate must be a finite number");
+          }
+
+          const result = environment.step(config, rollout.state, action);
+          const transition = {
+            observation,
+            action,
+            reward: result.reward,
+            nextObservation: result.observation,
+            terminated: result.terminated,
+            truncated: result.truncated,
+            oldLogProbability: logProbability,
+            oldValueEstimate: valueEstimate
+          };
+
+          return {
+            state: result.terminated || result.truncated
+              ? environment.createInitialState(config)
+              : result.state,
+            transitions: [...rollout.transitions, transition]
+          };
+        },
+        {
+          state: environment.createInitialState(config),
+          transitions: []
+        }
+      );
+
+      return transitions;
+    };
+
     const test = (() => {
       const maze = generateMaze(size);
       const {
@@ -696,6 +807,170 @@
         );
 
         return "Initial state tests passed.";
+      })();
+
+      const rolloutTestResult = (() => {
+        const testMaze = {
+          size,
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const start = cellAt(10, 10);
+        const goal = cellAt(11, 10);
+        testMaze.verticalWalls[10][11] = false;
+        const config = {
+          maze: testMaze,
+          start,
+          goal,
+          maxSteps: 3,
+          stepReward: -1,
+          goalReward: 10
+        };
+        const configBeforeRollout = JSON.stringify(config);
+        const actorPositions = [];
+        const testActor = (observation) => {
+          actorPositions.push(observation.position);
+          return {
+            action: observation.legalActions.findIndex(Boolean),
+            logProbability: -0.25,
+            valueEstimate: 0.5
+          };
+        };
+        const rollout = collectRollout(config, testActor, 3);
+
+        assertTest(
+          rollout.length === 3 && actorPositions.length === 3,
+          "collectRollout should collect the requested number of transitions"
+        );
+        assertTest(
+          rollout.every(
+            ({ observation, action, reward, nextObservation, terminated, truncated,
+              oldLogProbability, oldValueEstimate }) =>
+              observation.position === start &&
+              observation.legalActions[action] === true &&
+              action === actions.right &&
+              reward === config.stepReward + config.goalReward &&
+              nextObservation.position === goal &&
+              terminated &&
+              !truncated &&
+              oldLogProbability === -0.25 &&
+              oldValueEstimate === 0.5
+          ),
+          "collectRollout should capture actor data and environment transitions"
+        );
+        assertTest(
+          actorPositions.every((position) => position === start),
+          "collectRollout should reset to the initial state after each episode"
+        );
+        assertTest(
+          JSON.stringify(config) === configBeforeRollout,
+          "collectRollout should not mutate the environment configuration"
+        );
+
+        const truncationRollout = collectRollout(
+          { ...config, goal: cellAt(20, 20), maxSteps: 1 },
+          testActor,
+          2
+        );
+        assertTest(
+          truncationRollout[0].truncated &&
+            !truncationRollout[0].terminated &&
+            truncationRollout[1].observation.position === start,
+          "collectRollout should preserve truncation and reset before continuing"
+        );
+        assertThrows(
+          () => collectRollout(config, testActor, 0),
+          RangeError,
+          "collectRollout should reject a non-positive rollout length"
+        );
+        const blockedActionRollout = collectRollout(
+          { ...config, maxSteps: 1 },
+          () => ({
+            action: actions.up,
+            logProbability: -0.25,
+            valueEstimate: 0.5
+          }),
+          1
+        );
+        assertTest(
+          blockedActionRollout[0].action === actions.up &&
+            blockedActionRollout[0].observation.legalActions[actions.up] === false &&
+            blockedActionRollout[0].nextObservation.position === start &&
+            blockedActionRollout[0].reward === config.stepReward &&
+            !blockedActionRollout[0].terminated &&
+            blockedActionRollout[0].truncated,
+          "collectRollout should count an illegal action as a no-op step"
+        );
+        assertThrows(
+          () => collectRollout(config, () => ({
+            action: 4,
+            logProbability: -0.25,
+            valueEstimate: 0.5
+          }), 1),
+          TypeError,
+          "collectRollout should still reject an unknown actor action"
+        );
+
+        return "Rollout collection tests passed.";
+      })();
+
+      const inputEncodingTestResult = (() => {
+        const position = cellAt(7, 12);
+        const goal = cellAt(29, 29);
+        const legalActions = [true, false, true, false];
+        const encoded = encodeObservation({ position, goal, legalActions });
+        const cellCount = size * size;
+        const legalActionsOffset = cellCount * 2;
+
+        assertTest(
+          encoded instanceof Float32Array &&
+            encoded.length === 1804 &&
+            observationInputSize === 1804,
+          "encodeObservation should return a 1,804-value Float32Array"
+        );
+        assertTest(
+          encoded[position] === 1 &&
+            encoded.slice(0, cellCount).reduce((sum, value) => sum + value, 0) === 1,
+          "encodeObservation should one-hot encode the current cell"
+        );
+        assertTest(
+          encoded[cellCount + goal] === 1 &&
+            encoded.slice(cellCount, legalActionsOffset)
+              .reduce((sum, value) => sum + value, 0) === 1,
+          "encodeObservation should one-hot encode the goal"
+        );
+        assertTest(
+          JSON.stringify(Array.from(encoded.slice(legalActionsOffset))) ===
+            JSON.stringify([1, 0, 1, 0]),
+          "encodeObservation should append the legal-action mask in action order"
+        );
+        assertThrows(
+          () => encodeObservation(null),
+          TypeError,
+          "encodeObservation should reject a missing observation"
+        );
+        assertThrows(
+          () => encodeObservation({ position, goal, legalActions: [true, false] }),
+          TypeError,
+          "encodeObservation should reject an incorrectly sized action mask"
+        );
+        assertThrows(
+          () => encodeObservation({
+            position,
+            goal,
+            legalActions: [true, false, 1, false]
+          }),
+          TypeError,
+          "encodeObservation should reject non-boolean action-mask values"
+        );
+
+        return "Input encoding tests passed.";
       })();
 
       const actionLegalityTestResult = (() => {
@@ -1102,7 +1377,7 @@
         return "Movement tests passed.";
       })();
 
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${inputEncodingTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     });
 
     window.addEventListener("load", () => {
