@@ -1,0 +1,1136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Breadth First Search</title>
+  <style>
+    body {
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      margin: 0;
+      background: #f4f4f4;
+    }
+
+    canvas {
+      width: min(90vmin, 600px);
+      height: min(90vmin, 600px);
+      background: white;
+      box-shadow: 0 2px 12px rgb(0 0 0 / 15%);
+    }
+
+    #test-status {
+      font-family: sans-serif;
+    }
+
+    #path-status,
+    #legend {
+      font-family: sans-serif;
+      margin: 0.25rem;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="maze" width="600" height="600" aria-label="A 30 by 30 maze"></canvas>
+  <p id="legend">Blue: shortest route. Green: start. Red: goal.</p>
+  <p id="path-status" role="status">The shortest route will be shown when the page loads.</p>
+  <p id="test-status" role="status">Tests will run when the page loads.</p>
+
+  <script>
+    const canvas = document.querySelector("#maze");
+    const size = 30;
+    const maxSteps = 2 * size * size;
+    const actions = Object.freeze({
+      up: 0,
+      right: 1,
+      down: 2,
+      left: 3
+    });
+
+    const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
+      if (!Number.isInteger(cellCount)) {
+        throw new TypeError("cellCount must be an integer");
+      }
+      if (cellCount < 2) {
+        throw new RangeError("cellCount must be at least 2");
+      }
+      if (
+        ![startRoll, goalRoll].every(
+          (roll) => Number.isFinite(roll) && roll >= 0 && roll < 1
+        )
+      ) {
+        throw new RangeError("random values must be between 0 and 1");
+      }
+
+      const start = Math.floor(startRoll * cellCount);
+      const goalOffset = 1 + Math.floor(goalRoll * (cellCount - 1));
+      return { start, goal: (start + goalOffset) % cellCount };
+    };
+
+    const generateMaze = (function() {
+      const createGrid = (rows, columns, value) =>
+        Array.from({ length: rows }, () => Array(columns).fill(value));
+
+      const createMaze = (size) => ({
+        size,
+        horizontalWalls: createGrid(size + 1, size, true),
+        verticalWalls: createGrid(size, size + 1, true),
+        visited: createGrid(size, size, false)
+      });
+
+      const shuffle = (items, random = Math.random) => {
+        if (items.length === 0) {
+          return [];
+        }
+
+        const randomIndex = Math.floor(random() * items.length);
+        const [selected] = items.filter((_, index) => index === randomIndex);
+        const remaining = items.filter((_, index) => index !== randomIndex);
+        return [selected, ...shuffle(remaining, random)];
+      };
+
+      const neighborsOf = (x, y) => [
+        ["top", x, y - 1],
+        ["right", x + 1, y],
+        ["bottom", x, y + 1],
+        ["left", x - 1, y]
+      ];
+
+      const isInsideMaze = (size, x, y) =>
+        x >= 0 && x < size && y >= 0 && y < size;
+
+      const markVisited = (maze, x, y) => ({
+        ...maze,
+        visited: maze.visited.map((row, rowIndex) =>
+          rowIndex === y
+          ? row.map((cell, columnIndex) => columnIndex === x || cell)
+          : row
+        )
+      });
+
+      const openWall = (maze, direction, x, y) => {
+        const horizontal = direction === "top" || direction === "bottom";
+        const wallGrid = horizontal ? maze.horizontalWalls : maze.verticalWalls;
+        const wallY = direction === "top" ? y : direction === "bottom" ? y + 1 : y;
+        const wallX = direction === "left" ? x : direction === "right" ? x + 1 : x;
+        const updatedWalls = wallGrid.map((row, rowIndex) =>
+          rowIndex === wallY
+          ? row.map((wall, columnIndex) =>
+            columnIndex === wallX ? false : wall
+          )
+          : row
+        );
+
+        return horizontal
+          ? { ...maze, horizontalWalls: updatedWalls }
+          : { ...maze, verticalWalls: updatedWalls };
+      };
+
+      const generateFrom = (maze, x, y, random) => {
+        const visitedMaze = markVisited(maze, x, y);
+
+        return shuffle(neighborsOf(x, y), random).reduce(
+          (currentMaze, [direction, nextX, nextY]) => {
+            if (
+              !isInsideMaze(currentMaze.size, nextX, nextY) ||
+              currentMaze.visited[nextY][nextX]
+            ) {
+              return currentMaze;
+            }
+
+            const carvedMaze = openWall(currentMaze, direction, x, y);
+            return generateFrom(carvedMaze, nextX, nextY, random);
+          },
+          visitedMaze
+        );
+      };
+
+      const generateMaze = (size, random = Math.random) =>
+        generateFrom(createMaze(size), 0, 0, random);
+
+      return generateMaze;
+    })();
+
+    const drawMaze = (() => {
+      const wallSegments = (maze, canvasSize) => {
+        const cellSize = canvasSize / maze.size;
+        const horizontal = maze.horizontalWalls.flatMap((row, y) =>
+          row.flatMap((wall, x) =>
+            wall
+            ? [[[x * cellSize, y * cellSize], [(x + 1) * cellSize, y * cellSize]]]
+            : []
+          )
+        );
+        const vertical = maze.verticalWalls.flatMap((row, y) =>
+          row.flatMap((wall, x) =>
+            wall
+            ? [[[x * cellSize, y * cellSize], [x * cellSize, (y + 1) * cellSize]]]
+            : []
+          )
+        );
+
+        return [...horizontal, ...vertical];
+      };
+
+      const drawMaze = (context, maze, canvasSize) => {
+        context.clearRect(0, 0, canvasSize, canvasSize);
+        context.fillStyle = "white";
+        context.fillRect(0, 0, canvasSize, canvasSize);
+        context.beginPath();
+        context.strokeStyle = "black";
+        context.lineWidth = 2;
+        wallSegments(maze, canvasSize).forEach(([[startX, startY], [endX, endY]]) => {
+          context.moveTo(startX, startY);
+          context.lineTo(endX, endY);
+        });
+        context.stroke();
+      };
+
+      return drawMaze;
+    })();
+
+    const drawPath = (() => {
+      const cellCenters = (maze, canvasSize, path) => {
+        const cellSize = canvasSize / maze.size;
+        return path.map((cell) => ({
+          x: ((cell % maze.size) + 0.5) * cellSize,
+          y: (Math.floor(cell / maze.size) + 0.5) * cellSize
+        }));
+      };
+
+      const drawMarker = (context, { x, y }, color, radius) => {
+        context.beginPath();
+        context.fillStyle = color;
+        context.arc(x, y, radius, 0, Math.PI * 2);
+        context.fill();
+      };
+
+      const drawPath = (context, maze, canvasSize, path) => {
+        const cellSize = canvasSize / maze.size;
+        const centers = cellCenters(maze, canvasSize, path);
+
+        context.beginPath();
+        context.strokeStyle = "#2563eb";
+        context.lineWidth = Math.max(3, cellSize * 0.22);
+        context.lineCap = "round";
+        centers.forEach(({ x, y }, index) => {
+          if (index === 0) {
+            context.moveTo(x, y);
+          } else {
+            context.lineTo(x, y);
+          }
+        });
+        context.stroke();
+
+        drawMarker(context, centers[0], "#16a34a", cellSize * 0.28);
+        drawMarker(
+          context,
+          centers[centers.length - 1],
+          "#dc2626",
+          cellSize * 0.28
+        );
+      };
+
+      return drawPath;
+    })();
+
+    const environment = (() => {
+      const coordinatesOf = (cell) => {
+        if (!Number.isInteger(cell)) {
+          throw new TypeError("cell must be an integer");
+        }
+        if (cell < 0 || cell >= size * size) {
+          throw new RangeError(`cell must be between 0 and ${size * size - 1}`);
+        }
+
+        return {
+          x: cell % size,
+          y: Math.floor(cell / size)
+        };
+      };
+
+      const cellAt = (x, y) => {
+        if (!Number.isInteger(x)) {
+          throw new TypeError("x must be an integer");
+        }
+        if (!Number.isInteger(y)) {
+          throw new TypeError("y must be an integer");
+        }
+        if (x < 0 || x >= size) {
+          throw new RangeError(`x must be between 0 and ${size - 1}`);
+        }
+        if (y < 0 || y >= size) {
+          throw new RangeError(`y must be between 0 and ${size - 1}`);
+        }
+
+        return y * size + x;
+      };
+
+      const isActionLegal = (maze, position, action) => {
+        const { x, y } = coordinatesOf(position);
+
+        switch (action) {
+          case actions.up:
+            return y > 0 && maze.horizontalWalls[y][x] === false;
+          case actions.right:
+            return x < size - 1 && maze.verticalWalls[y][x + 1] === false;
+          case actions.down:
+            return y < size - 1 && maze.horizontalWalls[y + 1][x] === false;
+          case actions.left:
+            return x > 0 && maze.verticalWalls[y][x] === false;
+          default:
+            throw new TypeError("action must be up, right, down, or left");
+        }
+      };
+
+      const getLegalActions = (maze, position) => [
+        isActionLegal(maze, position, actions.up),
+        isActionLegal(maze, position, actions.right),
+        isActionLegal(maze, position, actions.down),
+        isActionLegal(maze, position, actions.left)
+      ];
+
+      const getObservation = (config, state) => ({
+        position: state.position,
+        goal: config.goal,
+        legalActions: getLegalActions(config.maze, state.position)
+      });
+
+      const createInitialState = (config) => ({
+        position: config.start,
+        steps: 0,
+        terminated: false,
+        truncated: false
+      });
+
+      const move = (maze, position, action) => {
+        if (!isActionLegal(maze, position, action)) {
+          return position;
+        }
+
+        const { x, y } = coordinatesOf(position);
+        switch (action) {
+          case actions.up:
+            return cellAt(x, y - 1);
+          case actions.right:
+            return cellAt(x + 1, y);
+          case actions.down:
+            return cellAt(x, y + 1);
+          case actions.left:
+            return cellAt(x - 1, y);
+        }
+      };
+
+      const step = (config, state, action) => {
+        if (state.terminated || state.truncated) {
+          throw new Error("cannot step an episode that has ended");
+        }
+
+        const position = move(config.maze, state.position, action);
+        const steps = state.steps + 1;
+        const terminated = position === config.goal;
+        const truncated = !terminated && steps >= config.maxSteps;
+        const nextState = { position, steps, terminated, truncated };
+
+        return {
+          state: nextState,
+          observation: getObservation(config, nextState),
+          reward: config.stepReward + (terminated ? config.goalReward : 0),
+          terminated,
+          truncated
+        };
+      };
+
+      const shortestPath = (maze, start, goal) => {
+        coordinatesOf(start);
+        coordinatesOf(goal);
+
+        const actionOrder = [
+          actions.up,
+          actions.right,
+          actions.down,
+          actions.left
+        ];
+        const legalNeighbors = (position) =>
+          actionOrder
+            .filter((action) => isActionLegal(maze, position, action))
+            .map((action) => move(maze, position, action));
+        const search = (frontier, previousCell) => {
+          if (frontier.length === 0 || previousCell.has(goal)) {
+            return previousCell;
+          }
+
+          const nextLayer = frontier.reduce(
+            (searchState, position) =>
+              legalNeighbors(position).reduce(
+                (nextState, nextPosition) =>
+                  nextState.previousCell.has(nextPosition)
+                    ? nextState
+                    : {
+                        frontier: [...nextState.frontier, nextPosition],
+                        previousCell: new Map([
+                          ...nextState.previousCell,
+                          [nextPosition, position]
+                        ])
+                      },
+                searchState
+              ),
+            { frontier: [], previousCell }
+          );
+
+          return search(nextLayer.frontier, nextLayer.previousCell);
+        };
+        const previousCell = search([start], new Map([[start, null]]));
+
+        if (!previousCell.has(goal)) {
+          return null;
+        }
+
+        const buildPath = (position) =>
+          position === null
+            ? []
+            : [...buildPath(previousCell.get(position)), position];
+
+        return buildPath(goal);
+      };
+
+      const validateWallGrid = (walls, rowCount, columnCount, name) => {
+        if (!Array.isArray(walls) || walls.length !== rowCount) {
+          throw new TypeError(`${name} must contain ${rowCount} rows`);
+        }
+
+        walls.forEach((row, rowIndex) => {
+          if (!Array.isArray(row) || row.length !== columnCount) {
+            throw new TypeError(
+              `${name}[${rowIndex}] must contain ${columnCount} walls`
+            );
+          }
+          if (row.some((wall) => typeof wall !== "boolean")) {
+            throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+          }
+        });
+      };
+
+      const validateConfig = (config) => {
+        if (config === null || typeof config !== "object" || Array.isArray(config)) {
+          throw new TypeError("config must be an object");
+        }
+
+        const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
+        if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
+          throw new TypeError("config.maze must be an object");
+        }
+        if (maze.size !== size) {
+          throw new RangeError(`config.maze.size must be ${size}`);
+        }
+
+        validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
+        validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
+        coordinatesOf(start);
+        coordinatesOf(goal);
+
+        if (!Number.isInteger(maxSteps)) {
+          throw new TypeError("config.maxSteps must be an integer");
+        }
+        if (maxSteps <= 0) {
+          throw new RangeError("config.maxSteps must be greater than 0");
+        }
+        if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
+          throw new TypeError("config.stepReward must be a finite number");
+        }
+        if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
+          throw new TypeError("config.goalReward must be a finite number");
+        }
+      };
+
+      return {
+        coordinatesOf,
+        cellAt,
+        isActionLegal,
+        getLegalActions,
+        getObservation,
+        createInitialState,
+        move,
+        step,
+        shortestPath,
+        validateConfig
+      };
+    })();
+
+    const test = (() => {
+      const maze = generateMaze(size);
+      const {
+        coordinatesOf,
+        cellAt,
+        isActionLegal,
+        getLegalActions,
+        getObservation,
+        createInitialState,
+        move,
+        step,
+        shortestPath,
+        validateConfig
+      } = environment;
+      const assertTest = (condition, message) => {
+        if (!condition) {
+          throw new Error(message);
+        }
+      };
+
+      const assertThrows = (callback, ErrorType, message) => {
+        try {
+          callback();
+        } catch (error) {
+          if (error instanceof ErrorType) {
+            return;
+          }
+          throw error;
+        }
+        throw new Error(message);
+      };
+
+      const endpointTestResult = (() => {
+        const endpoints = [
+          endpointsFromRandomValues(size * size, 0, 0),
+          endpointsFromRandomValues(size * size, 0.999999, 0.999999)
+        ];
+
+        endpoints.forEach(({ start, goal }) =>
+          assertTest(
+            start >= 0 &&
+              start < size * size &&
+              goal >= 0 &&
+              goal < size * size &&
+              start !== goal,
+            "endpoint selection should return distinct cells inside the maze"
+          )
+        );
+        assertThrows(
+          () => endpointsFromRandomValues(1, 0, 0),
+          RangeError,
+          "endpoint selection should require at least two cells"
+        );
+        assertThrows(
+          () => endpointsFromRandomValues(size * size, 1, 0),
+          RangeError,
+          "endpoint selection should reject random values outside [0, 1)"
+        );
+
+        return "Random endpoint tests passed.";
+      })();
+
+      const coordinateTestResult = (() => {
+        const cornerCases = [
+          [0, { x: 0, y: 0 }],
+          [size - 1, { x: size - 1, y: 0 }],
+          [size, { x: 0, y: 1 }],
+          [size * size - 1, { x: size - 1, y: size - 1 }]
+        ];
+
+        cornerCases.forEach(([cell, expected]) => {
+          const actual = coordinatesOf(cell);
+          assertTest(
+            actual.x === expected.x && actual.y === expected.y,
+            `coordinatesOf(${cell}) returned incorrect coordinates`
+          );
+          assertTest(
+            cellAt(expected.x, expected.y) === cell,
+            `cellAt(${expected.x}, ${expected.y}) returned an incorrect cell`
+          );
+        });
+
+        for (let cell = 0; cell < size * size; cell += 1) {
+          const { x, y } = coordinatesOf(cell);
+          assertTest(cellAt(x, y) === cell, `Cell ${cell} did not round-trip`);
+        }
+
+        [1.5, NaN, Infinity, "1"].forEach((cell) =>
+          assertThrows(
+            () => coordinatesOf(cell),
+            TypeError,
+            `coordinatesOf(${cell}) should reject non-integer input`
+          )
+        );
+        [-1, size * size].forEach((cell) =>
+          assertThrows(
+            () => coordinatesOf(cell),
+            RangeError,
+            `coordinatesOf(${cell}) should reject out-of-range input`
+          )
+        );
+        assertThrows(
+          () => cellAt(1.5, 0),
+          TypeError,
+          "cellAt should reject a non-integer x coordinate"
+        );
+        assertThrows(
+          () => cellAt(0, NaN),
+          TypeError,
+          "cellAt should reject a non-integer y coordinate"
+        );
+        [[-1, 0], [size, 0], [0, -1], [0, size]].forEach(([x, y]) =>
+          assertThrows(
+            () => cellAt(x, y),
+            RangeError,
+            `cellAt(${x}, ${y}) should reject out-of-range coordinates`
+          )
+        );
+
+        return "Coordinate tests passed.";
+      })();
+
+      const configTestResult = (() => {
+        const validConfig = {
+          maze,
+          start: 0,
+          goal: size * size - 1,
+          maxSteps,
+          stepReward: -1,
+          goalReward: 100
+        };
+
+        assertTest(
+          validateConfig(validConfig) === undefined,
+          "validateConfig should accept a valid configuration"
+        );
+        assertThrows(
+          () => validateConfig(null),
+          TypeError,
+          "validateConfig should reject a non-object config"
+        );
+        assertThrows(
+          () =>
+          validateConfig({
+            ...validConfig,
+            maze: { ...maze, size: size - 1 }
+          }),
+          RangeError,
+          "validateConfig should reject a maze with the wrong size"
+        );
+        assertThrows(
+          () =>
+          validateConfig({
+            ...validConfig,
+            maze: { ...maze, horizontalWalls: [] }
+          }),
+          TypeError,
+          "validateConfig should reject a horizontal wall grid with wrong dimensions"
+        );
+        assertThrows(
+          () =>
+          validateConfig({
+            ...validConfig,
+            maze: {
+              ...maze,
+              verticalWalls: maze.verticalWalls.slice(0, size - 1)
+            }
+          }),
+          TypeError,
+          "validateConfig should reject a vertical wall grid with wrong dimensions"
+        );
+        const invalidWallMaze = {
+          ...maze,
+          horizontalWalls: maze.horizontalWalls.map((row) => row.slice())
+        };
+        invalidWallMaze.horizontalWalls[0][0] = 1;
+        assertThrows(
+          () => validateConfig({ ...validConfig, maze: invalidWallMaze }),
+          TypeError,
+          "validateConfig should reject non-boolean wall values"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, start: size * size }),
+          RangeError,
+          "validateConfig should reject an out-of-range start cell"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, goal: "1" }),
+          TypeError,
+          "validateConfig should reject a non-integer goal cell"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, maxSteps: 1.5 }),
+          TypeError,
+          "validateConfig should reject a non-integer maxSteps"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, maxSteps: 0 }),
+          RangeError,
+          "validateConfig should reject a non-positive maxSteps"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, stepReward: NaN }),
+          TypeError,
+          "validateConfig should reject a non-finite step reward"
+        );
+        assertThrows(
+          () => validateConfig({ ...validConfig, goalReward: "100" }),
+          TypeError,
+          "validateConfig should reject a non-numeric goal reward"
+        );
+
+        return "Configuration tests passed.";
+      })();
+
+      const initialStateTestResult = (() => {
+        const start = cellAt(5, 7);
+        const config = { start };
+        const state = createInitialState(config);
+
+        assertTest(
+          Object.keys(state).sort().join(",") ===
+            "position,steps,terminated,truncated",
+          "createInitialState should return only the initial state fields"
+        );
+        assertTest(
+          state.position === start &&
+            state.steps === 0 &&
+            state.terminated === false &&
+            state.truncated === false,
+          "createInitialState should initialize the episode at the configured start"
+        );
+        assertTest(
+          createInitialState(config) !== state,
+          "createInitialState should return a fresh state object each time"
+        );
+
+        return "Initial state tests passed.";
+      })();
+
+      const actionLegalityTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const x = 10;
+        const y = 10;
+        const position = cellAt(x, y);
+
+        [actions.up, actions.right, actions.down, actions.left].forEach((action) =>
+          assertTest(
+            !isActionLegal(testMaze, position, action),
+            `Action ${action} should be blocked by a wall`
+          )
+        );
+
+        testMaze.horizontalWalls[y][x] = false;
+        testMaze.verticalWalls[y][x + 1] = false;
+        testMaze.horizontalWalls[y + 1][x] = false;
+        testMaze.verticalWalls[y][x] = false;
+        [actions.up, actions.right, actions.down, actions.left].forEach((action) =>
+          assertTest(
+            isActionLegal(testMaze, position, action),
+            `Action ${action} should be legal through an open wall`
+          )
+        );
+
+        testMaze.horizontalWalls[0][0] = false;
+        testMaze.verticalWalls[0][0] = false;
+        assertTest(
+          !isActionLegal(testMaze, cellAt(0, 0), actions.up),
+          "Moving up from the top edge should be illegal"
+        );
+        assertTest(
+          !isActionLegal(testMaze, cellAt(0, 0), actions.left),
+          "Moving left from the left edge should be illegal"
+        );
+        assertTest(
+          !isActionLegal(testMaze, cellAt(size - 1, size - 1), actions.right),
+          "Moving right from the right edge should be illegal"
+        );
+        assertTest(
+          !isActionLegal(testMaze, cellAt(size - 1, size - 1), actions.down),
+          "Moving down from the bottom edge should be illegal"
+        );
+        assertThrows(
+          () => isActionLegal(testMaze, position, 4),
+          TypeError,
+          "isActionLegal should reject an unknown action"
+        );
+        assertThrows(
+          () => isActionLegal(testMaze, size * size, actions.up),
+          RangeError,
+          "isActionLegal should reject an out-of-range position"
+        );
+
+        return "Action legality tests passed.";
+      })();
+
+      const legalActionsTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const position = cellAt(10, 10);
+        const closedMask = getLegalActions(testMaze, position);
+        assertTest(
+          JSON.stringify(closedMask) === "[false,false,false,false]",
+          "getLegalActions should mark every walled direction illegal"
+        );
+
+        testMaze.horizontalWalls[10][10] = false;
+        testMaze.verticalWalls[10][11] = false;
+        assertTest(
+          JSON.stringify(getLegalActions(testMaze, position)) ===
+          "[true,true,false,false]",
+          "getLegalActions should return the correct up/right mask"
+        );
+
+        testMaze.horizontalWalls[0][0] = false;
+        testMaze.verticalWalls[0][0] = false;
+        testMaze.verticalWalls[0][1] = false;
+        testMaze.horizontalWalls[1][0] = false;
+        assertTest(
+          JSON.stringify(getLegalActions(testMaze, cellAt(0, 0))) ===
+          "[false,true,true,false]",
+          "getLegalActions should exclude out-of-bounds moves at the top-left corner"
+        );
+        assertThrows(
+          () => getLegalActions(testMaze, size * size),
+          RangeError,
+          "getLegalActions should reject an out-of-range position"
+        );
+
+        return "Legal action mask tests passed.";
+      })();
+
+      const observationTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const position = cellAt(10, 10);
+        const goal = cellAt(20, 20);
+        const observation = getObservation(
+          { maze: testMaze, goal },
+          { position }
+        );
+
+        assertTest(
+          Object.keys(observation).sort().join(",") ===
+            "goal,legalActions,position",
+          "getObservation should return only position, goal, and legalActions"
+        );
+        assertTest(
+          observation.position === position,
+          "getObservation should report the current position"
+        );
+        assertTest(
+          observation.goal === goal,
+          "getObservation should report the configured goal"
+        );
+        assertTest(
+          JSON.stringify(observation.legalActions) ===
+            "[false,false,false,false]",
+          "getObservation should report the current legal-action mask"
+        );
+
+        testMaze.horizontalWalls[10][10] = false;
+        testMaze.verticalWalls[10][11] = false;
+        assertTest(
+          JSON.stringify(getObservation(
+            { maze: testMaze, goal },
+            { position }
+          ).legalActions) === "[true,true,false,false]",
+          "getObservation should calculate legal actions for the current position"
+        );
+
+        return "Observation tests passed.";
+      })();
+
+      const stepTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const position = cellAt(10, 10);
+        const adjacentPosition = cellAt(11, 10);
+        const state = {
+          position,
+          steps: 0,
+          terminated: false,
+          truncated: false
+        };
+        const baseConfig = {
+          maze: testMaze,
+          start: position,
+          goal: cellAt(20, 20),
+          maxSteps: 3,
+          stepReward: -1,
+          goalReward: 100
+        };
+
+        const blockedResult = step(baseConfig, state, actions.up);
+        assertTest(
+          blockedResult.state.position === position &&
+            blockedResult.state.steps === 1,
+          "step should count a blocked move while staying in place"
+        );
+        assertTest(
+          blockedResult.reward === baseConfig.stepReward &&
+            !blockedResult.terminated &&
+            !blockedResult.truncated,
+          "step should give the step reward for a non-terminal blocked move"
+        );
+        assertTest(
+          state.position === position && state.steps === 0 &&
+            !state.terminated && !state.truncated &&
+            blockedResult.state !== state,
+          "step should leave the input state unchanged and return a new state"
+        );
+
+        testMaze.verticalWalls[10][11] = false;
+        const goalConfig = { ...baseConfig, goal: adjacentPosition, maxSteps: 1 };
+        const goalResult = step(goalConfig, state, actions.right);
+        assertTest(
+          goalResult.state.position === adjacentPosition &&
+            goalResult.state.steps === 1,
+          "step should move to the adjacent cell and increment the step count"
+        );
+        assertTest(
+          goalResult.reward ===
+            goalConfig.stepReward + goalConfig.goalReward &&
+            goalResult.terminated &&
+            !goalResult.truncated &&
+            goalResult.state.terminated &&
+            !goalResult.state.truncated,
+          "step should terminate at the goal and award the goal reward"
+        );
+        assertTest(
+          goalResult.observation.position === adjacentPosition &&
+            goalResult.observation.goal === adjacentPosition,
+          "step should return an observation for the next state"
+        );
+        assertTest(
+          Object.keys(goalResult).sort().join(",") ===
+            "observation,reward,state,terminated,truncated",
+          "step should return state, observation, reward, and episode flags"
+        );
+
+        const truncatedResult = step(
+          { ...baseConfig, maxSteps: 1 },
+          state,
+          actions.right
+        );
+        assertTest(
+          truncatedResult.state.position === adjacentPosition &&
+            truncatedResult.state.steps === 1 &&
+            truncatedResult.reward === baseConfig.stepReward &&
+            !truncatedResult.terminated &&
+            truncatedResult.truncated,
+          "step should truncate at the step limit when the goal is not reached"
+        );
+        assertThrows(
+          () => step(baseConfig, { ...state, terminated: true }, actions.right),
+          Error,
+          "step should reject a terminated episode"
+        );
+        assertThrows(
+          () => step(baseConfig, { ...state, truncated: true }, actions.right),
+          Error,
+          "step should reject a truncated episode"
+        );
+
+        return "Step tests passed.";
+      })();
+
+      const shortestPathTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const start = cellAt(10, 10);
+        const goal = cellAt(12, 10);
+
+        testMaze.verticalWalls[10][11] = false;
+        testMaze.verticalWalls[10][12] = false;
+        testMaze.horizontalWalls[10][10] = false;
+        testMaze.verticalWalls[9][11] = false;
+        testMaze.verticalWalls[9][12] = false;
+        testMaze.horizontalWalls[10][12] = false;
+
+        const mazeBeforeSearch = JSON.stringify(testMaze);
+        const path = shortestPath(testMaze, start, goal);
+        assertTest(
+          JSON.stringify(path) ===
+            JSON.stringify([start, cellAt(11, 10), goal]),
+          "shortestPath should return the shortest route, including start and goal"
+        );
+        assertTest(
+          JSON.stringify(testMaze) === mazeBeforeSearch,
+          "shortestPath should not mutate the maze"
+        );
+        path.slice(1).forEach((nextPosition, index) =>
+          assertTest(
+            [actions.up, actions.right, actions.down, actions.left].some(
+              (action) =>
+                isActionLegal(testMaze, path[index], action) &&
+                move(testMaze, path[index], action) === nextPosition
+            ),
+            "shortestPath should only cross open walls"
+          )
+        );
+        assertTest(
+          JSON.stringify(shortestPath(testMaze, start, start)) ===
+            JSON.stringify([start]),
+          "shortestPath should return the start cell when it is already the goal"
+        );
+
+        const isolatedMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        assertTest(
+          shortestPath(isolatedMaze, start, goal) === null,
+          "shortestPath should return null when the goal is unreachable"
+        );
+        assertThrows(
+          () => shortestPath(testMaze, -1, goal),
+          RangeError,
+          "shortestPath should reject an out-of-range start cell"
+        );
+        assertThrows(
+          () => shortestPath(testMaze, start, "1"),
+          TypeError,
+          "shortestPath should reject a non-integer goal cell"
+        );
+
+        return "Shortest path tests passed.";
+      })();
+
+      const moveTestResult = (() => {
+        const testMaze = {
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const x = 10;
+        const y = 10;
+        const position = cellAt(x, y);
+
+        [actions.up, actions.right, actions.down, actions.left].forEach((action) =>
+          assertTest(
+            move(testMaze, position, action) === position,
+            `move should stay at the same cell for blocked action ${action}`
+          )
+        );
+
+        testMaze.horizontalWalls[y][x] = false;
+        testMaze.verticalWalls[y][x + 1] = false;
+        testMaze.horizontalWalls[y + 1][x] = false;
+        testMaze.verticalWalls[y][x] = false;
+        [
+          [actions.up, cellAt(x, y - 1)],
+          [actions.right, cellAt(x + 1, y)],
+          [actions.down, cellAt(x, y + 1)],
+          [actions.left, cellAt(x - 1, y)]
+        ].forEach(([action, expectedPosition]) =>
+          assertTest(
+            move(testMaze, position, action) === expectedPosition,
+            `move returned an incorrect cell for action ${action}`
+          )
+        );
+
+        testMaze.horizontalWalls[0][0] = false;
+        testMaze.verticalWalls[0][0] = false;
+        testMaze.verticalWalls[0][size] = false;
+        testMaze.horizontalWalls[size][size - 1] = false;
+        [
+          [cellAt(0, 0), actions.up],
+          [cellAt(0, 0), actions.left],
+          [cellAt(size - 1, 0), actions.right],
+          [cellAt(size - 1, size - 1), actions.down]
+        ].forEach(([edgePosition, action]) =>
+          assertTest(
+            move(testMaze, edgePosition, action) === edgePosition,
+            `move should remain at the edge for out-of-bounds action ${action}`
+          )
+        );
+        assertThrows(
+          () => move(testMaze, position, 4),
+          TypeError,
+          "move should reject an unknown action"
+        );
+        assertThrows(
+          () => move(testMaze, size * size, actions.up),
+          RangeError,
+          "move should reject an out-of-range position"
+        );
+
+        return "Movement tests passed.";
+      })();
+
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+    });
+
+    window.addEventListener("load", () => {
+      const status = document.querySelector("#test-status");
+      try {
+        status.textContent = test();
+      } catch (error) {
+        status.textContent = `Page tests failed: ${error.message}`;
+        throw error;
+      }
+    });
+
+    const maze = generateMaze(size);
+    const { start, goal } = endpointsFromRandomValues(
+      size * size,
+      Math.random(),
+      Math.random()
+    );
+    const path = environment.shortestPath(maze, start, goal);
+    if (path === null) {
+      throw new Error("Generated maze has no route between the selected endpoints");
+    }
+
+    const context = canvas.getContext("2d");
+    drawMaze(context, maze, canvas.width);
+    drawPath(context, maze, canvas.width, path);
+    document.querySelector("#path-status").textContent =
+      `Shortest path: ${path.length - 1} moves (start cell ${start}, goal cell ${goal}).`;
+  </script>
+</body>
+</html>
