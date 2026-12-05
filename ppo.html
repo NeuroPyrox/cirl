@@ -773,7 +773,17 @@
               advantage,
               targetReturn
             } = transition;
-            const encodedObservation = encodeObservation(observation);
+            validateObservation(observation);
+            const { encodedObservation } = transition;
+            if (
+              !Array.isArray(encodedObservation) ||
+              encodedObservation.length !== observationInputSize ||
+              encodedObservation.some((value) => !Number.isFinite(value))
+            ) {
+              throw new TypeError(
+                `batch[${index}].encodedObservation must contain ${observationInputSize} finite values`
+              );
+            }
             if (!Number.isInteger(action) ||
                 observation.legalActions[action] !== true) {
               throw new RangeError(`batch[${index}].action must be legal`);
@@ -791,7 +801,7 @@
             }
 
             return {
-              encodedObservation: Array.from(encodedObservation),
+              encodedObservation,
               action,
               oldLogProbability,
               advantage,
@@ -875,6 +885,7 @@
         const { transitions } = Array.from({ length: rolloutLength }).reduce(
           (rollout, _) => {
             const observation = environment.getObservation(config, rollout.state);
+            const encodedObservation = Array.from(encodeObservation(observation));
             const decision = actor(observation);
             if (
               decision === null ||
@@ -904,6 +915,7 @@
             const result = environment.step(config, rollout.state, action);
             const transition = {
               observation,
+              encodedObservation,
               action,
               reward: result.reward,
               nextObservation: result.observation,
@@ -1277,11 +1289,14 @@
         );
         assertTest(
           rollout.every(
-            ({ observation, action, reward, nextObservation, terminated, truncated,
-              oldLogProbability, oldValueEstimate }) =>
+            ({ observation, encodedObservation, action, reward, nextObservation,
+              terminated, truncated, oldLogProbability, oldValueEstimate }) =>
               observation.position === start &&
               observation.legalActions[action] === true &&
               action === actions.right &&
+              Array.isArray(encodedObservation) &&
+              encodedObservation.length === observationInputSize &&
+              encodedObservation[start] === 1 &&
               reward === config.stepReward + config.goalReward &&
               nextObservation.position === goal &&
               terminated &&
@@ -1664,12 +1679,14 @@
           goal: cellAt(11, 10),
           legalActions: [false, true, false, false]
         };
+        const encodedObservation = Array.from(encodeObservation(observation));
         const decision = testActor(observation);
         const weightsBeforeUpdate = testModel.getWeights().map(
           (weight) => Array.from(weight.dataSync())
         );
         const metrics = testTrainer.update([{
           observation,
+          encodedObservation,
           action: decision.action,
           oldLogProbability: decision.logProbability,
           advantage: 1,
@@ -1700,6 +1717,7 @@
         assertThrows(
           () => testTrainer.update([{
             observation,
+            encodedObservation,
             action: actions.up,
             oldLogProbability: 0,
             advantage: 1,
