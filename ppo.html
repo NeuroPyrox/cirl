@@ -564,8 +564,6 @@
         });
       };
 
-      const actorCriticModel = createActorCriticModel(tf);
-
       const predictTensors = (model, tf, observation) => {
         const encodedObservation = encodeObservation(observation);
         const prediction = tf.tidy(() => {
@@ -661,10 +659,6 @@
             random
           );
       };
-
-      const actor = createActor(actorCriticModel, tf);
-      const estimateValue = (observation) =>
-        predictTensors(actorCriticModel, tf, observation).valueEstimate;
 
       const createPpoTrainer = (
         model,
@@ -854,21 +848,16 @@
         return { update, optimizer };
       };
 
-      const ppoTrainer = createPpoTrainer(actorCriticModel, tf);
-
       const collectRollout = (
         config,
         actor,
         rolloutLength,
-        { valueEstimator = estimateValue, gamma = 0.99, lambda = 0.95 } = {}
+        { gamma = 0.99, lambda = 0.95 } = {}
       ) => {
         environment.validateConfig(config);
 
         if (typeof actor !== "function") {
           throw new TypeError("actor must be a function");
-        }
-        if (typeof valueEstimator !== "function") {
-          throw new TypeError("valueEstimator must be a function");
         }
         if (!Number.isInteger(rolloutLength)) {
           throw new TypeError("rolloutLength must be an integer");
@@ -938,12 +927,15 @@
         );
 
         const valuedTransitions = transitions.map((transition, index) => {
+          const nextTransition = transitions[index + 1];
           const nextValueEstimate = transition.terminated
             ? 0
-            : valueEstimator(transition.nextObservation);
+            : !transition.truncated && nextTransition
+              ? nextTransition.oldValueEstimate
+              : actor(transition.nextObservation)?.valueEstimate;
           if (!Number.isFinite(nextValueEstimate)) {
             throw new TypeError(
-              `valueEstimator must return a finite value for transition ${index}`
+              `actor must return a finite value estimate for transition ${index}`
             );
           }
           return { ...transition, nextValueEstimate };
@@ -980,12 +972,8 @@
         hiddenLayerSize,
         encodeObservation,
         createActorCriticModel,
-        actorCriticModel,
         createActor,
-        actor,
-        estimateValue,
         createPpoTrainer,
-        ppoTrainer,
         collectRollout
       };
     })(mazeCode, tf);
@@ -1005,11 +993,7 @@
         hiddenLayerSize,
         encodeObservation,
         createActorCriticModel,
-        actorCriticModel,
-        actor,
         createActor,
-        estimateValue,
-        ppoTrainer,
         createPpoTrainer,
         collectRollout
       } = aiCode;
@@ -1285,9 +1269,7 @@
             valueEstimate: 0.5
           };
         };
-        const rollout = collectRollout(config, testActor, 3, {
-          valueEstimator: () => 0
-        });
+        const rollout = collectRollout(config, testActor, 3);
 
         assertTest(
           rollout.length === 3 && actorPositions.length === 3,
@@ -1321,8 +1303,7 @@
         const truncationRollout = collectRollout(
           { ...config, goal: cellAt(20, 20), maxSteps: 1 },
           testActor,
-          2,
-          { valueEstimator: () => 0 }
+          2
         );
         assertTest(
           truncationRollout[0].truncated &&
@@ -1342,8 +1323,7 @@
             logProbability: -0.25,
             valueEstimate: 0.5
           }),
-          1,
-          { valueEstimator: () => 0 }
+          1
         );
         assertTest(
           blockedActionRollout[0].action === actions.up &&
@@ -1404,7 +1384,7 @@
           config,
           testActor,
           1,
-          { valueEstimator: () => 0.8, gamma, lambda }
+          { gamma, lambda }
         );
         assertTest(
           Math.abs(cutoffResult[0].advantage - 1.22) < 1e-12 &&
@@ -1412,21 +1392,20 @@
           "collectRollout should calculate advantages and returns at rollout cutoffs"
         );
 
+        let terminalDecisionCount = 0;
         const terminalResult = collectRollout(
           { ...config, goal: middle },
-          testActor,
+          (observation) => {
+            terminalDecisionCount += 1;
+            return testActor(observation);
+          },
           1,
-          {
-            valueEstimator: () => {
-              throw new Error("terminal transitions should not bootstrap");
-            },
-            gamma,
-            lambda
-          }
+          { gamma, lambda }
         );
         assertTest(
           terminalResult[0].advantage === 0.5 &&
-            terminalResult[0].targetReturn === 1,
+            terminalResult[0].targetReturn === 1 &&
+            terminalDecisionCount === 1,
           "collectRollout should use zero bootstrap at a true terminal"
         );
 
@@ -1434,7 +1413,7 @@
           { ...config, maxSteps: 1 },
           testActor,
           2,
-          { valueEstimator: () => 0.8, gamma, lambda }
+          { gamma, lambda }
         );
         assertTest(
           Math.abs(truncatedResult[0].advantage - 1.22) < 1e-12 &&
@@ -1446,8 +1425,7 @@
           config,
           testActor,
           2,
-          { valueEstimator: (observation) =>
-            observation.position === middle ? 0.8 : 0, gamma, lambda }
+          { gamma, lambda }
         );
         assertTest(
           Math.abs(recursiveResult[0].advantage - 1.364) < 1e-12 &&
@@ -1455,13 +1433,7 @@
           "collectRollout should recursively combine temporal-difference errors"
         );
         assertThrows(
-          () => collectRollout(config, testActor, 1, { valueEstimator: null }),
-          TypeError,
-          "collectRollout should require a value estimator"
-        );
-        assertThrows(
           () => collectRollout(config, testActor, 1, {
-            valueEstimator: () => 0,
             gamma: 1.1
           }),
           RangeError,
@@ -1469,29 +1441,21 @@
         );
         assertThrows(
           () => collectRollout(config, testActor, 1, {
-            valueEstimator: () => 0,
             lambda: -0.1
           }),
           RangeError,
           "collectRollout should reject lambda outside [0, 1]"
         );
+        const invalidBootstrapActor = (observation) => ({
+          ...testActor(observation),
+          valueEstimate: observation.position === middle ? NaN : 0.5
+        });
         assertThrows(
-          () => collectRollout(config, testActor, 1, {
-            valueEstimator: () => NaN
-          }),
+          () => collectRollout(config, invalidBootstrapActor, 1),
           TypeError,
-          "collectRollout should reject a non-finite value estimate"
+          "collectRollout should reject a non-finite bootstrap decision"
         );
 
-        const actualValueEstimate = estimateValue({
-          position: cellAt(5, 5),
-          goal: cellAt(6, 6),
-          legalActions: [true, false, false, false]
-        });
-        assertTest(
-          Number.isFinite(actualValueEstimate),
-          "the actor-critic model should estimate a finite bootstrap value"
-        );
         return "Advantage and return tests passed.";
       })();
 
@@ -1549,48 +1513,53 @@
       })();
 
       const actorCriticModelTestResult = (() => {
-        const sharedLayers = actorCriticModel.layers.filter((layer) =>
-          layer.name.startsWith("shared_hidden_")
-        );
-        const prediction = tf.tidy(() => {
-          const [policyLogits, valueEstimate] = actorCriticModel.predict(
-            tf.zeros([1, observationInputSize])
+        const model = createActorCriticModel(tf);
+        try {
+          const sharedLayers = model.layers.filter((layer) =>
+            layer.name.startsWith("shared_hidden_")
           );
-          return {
-            policyShape: policyLogits.shape,
-            valueShape: valueEstimate.shape,
-            policyIsFinite: Array.from(policyLogits.dataSync())
-              .every(Number.isFinite),
-            valueIsFinite: Array.from(valueEstimate.dataSync())
-              .every(Number.isFinite)
-          };
-        });
+          const prediction = tf.tidy(() => {
+            const [policyLogits, valueEstimate] = model.predict(
+              tf.zeros([1, observationInputSize])
+            );
+            return {
+              policyShape: policyLogits.shape,
+              valueShape: valueEstimate.shape,
+              policyIsFinite: Array.from(policyLogits.dataSync())
+                .every(Number.isFinite),
+              valueIsFinite: Array.from(valueEstimate.dataSync())
+                .every(Number.isFinite)
+            };
+          });
 
-        assertTest(
-          JSON.stringify(actorCriticModel.inputs[0].shape) ===
-            JSON.stringify([null, observationInputSize]),
-          "actor-critic model should accept one encoded observation per batch item"
-        );
-        assertTest(
-          sharedLayers.length === 2 &&
-            sharedLayers.every((layer) =>
-              layer.getConfig().units === hiddenLayerSize &&
-              layer.getConfig().activation === "tanh"
-            ),
-          "actor and critic should share two 64-unit tanh layers"
-        );
-        assertTest(
-          JSON.stringify(prediction.policyShape) ===
-            JSON.stringify([1, actionCount]) &&
-            JSON.stringify(prediction.valueShape) === JSON.stringify([1, 1]),
-          "actor-critic model should return action logits and one value per input"
-        );
-        assertTest(
-          prediction.policyIsFinite && prediction.valueIsFinite,
-          "actor-critic model should produce finite initial outputs"
-        );
+          assertTest(
+            JSON.stringify(model.inputs[0].shape) ===
+              JSON.stringify([null, observationInputSize]),
+            "actor-critic model should accept one encoded observation per batch item"
+          );
+          assertTest(
+            sharedLayers.length === 2 &&
+              sharedLayers.every((layer) =>
+                layer.getConfig().units === hiddenLayerSize &&
+                layer.getConfig().activation === "tanh"
+              ),
+            "actor and critic should share two 64-unit tanh layers"
+          );
+          assertTest(
+            JSON.stringify(prediction.policyShape) ===
+              JSON.stringify([1, actionCount]) &&
+              JSON.stringify(prediction.valueShape) === JSON.stringify([1, 1]),
+            "actor-critic model should return action logits and one value per input"
+          );
+          assertTest(
+            prediction.policyIsFinite && prediction.valueIsFinite,
+            "actor-critic model should produce finite initial outputs"
+          );
 
-        return "Actor-critic model tests passed.";
+          return "Actor-critic model tests passed.";
+        } finally {
+          model.dispose();
+        }
       })();
 
       const actorTestResult = (() => {
@@ -1666,17 +1635,22 @@
           "actor should reject observations with no legal actions"
         );
 
-        const actualDecision = actor({
-          position: observation.position,
-          goal: observation.goal,
-          legalActions: observation.legalActions
-        });
-        assertTest(
-          observation.legalActions[actualDecision.action] === true &&
-            Number.isFinite(actualDecision.logProbability) &&
-            Number.isFinite(actualDecision.valueEstimate),
-          "actor should produce a valid decision from the TensorFlow.js model"
-        );
+        const model = createActorCriticModel(tf);
+        try {
+          const actualDecision = createActor(model, tf)({
+            position: observation.position,
+            goal: observation.goal,
+            legalActions: observation.legalActions
+          });
+          assertTest(
+            observation.legalActions[actualDecision.action] === true &&
+              Number.isFinite(actualDecision.logProbability) &&
+              Number.isFinite(actualDecision.valueEstimate),
+            "actor should produce a valid decision from the TensorFlow.js model"
+          );
+        } finally {
+          model.dispose();
+        }
 
         return "Actor tests passed.";
       })();
