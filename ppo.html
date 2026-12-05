@@ -564,8 +564,7 @@
         });
       };
 
-      const predictTensors = (model, tf, observation) => {
-        const encodedObservation = encodeObservation(observation);
+      const predictTensors = (model, tf, encodedObservation) => {
         const prediction = tf.tidy(() => {
           const [policyLogits, valueEstimate] = model.predict(
             tf.tensor2d(
@@ -592,21 +591,21 @@
         return prediction;
       };
 
-      const transformPrediction = (prediction, observation, random) => {
+      const transformPrediction = (prediction, legalActions, random) => {
         if (typeof random !== "function") {
           throw new TypeError("random must be a function");
         }
-        const legalActions = Object.values(actions).filter(
-          (action) => observation.legalActions[action]
+        const availableActions = Object.values(actions).filter(
+          (action) => legalActions[action]
         );
-        if (legalActions.length === 0) {
-          throw new RangeError("observation must include at least one legal action");
+        if (availableActions.length === 0) {
+          throw new RangeError("legalActions must include at least one legal action");
         }
 
         const maximumLogit = Math.max(
-          ...legalActions.map((action) => prediction.policyLogits[action])
+          ...availableActions.map((action) => prediction.policyLogits[action])
         );
-        const actionWeights = legalActions.map((action) => ({
+        const actionWeights = availableActions.map((action) => ({
           action,
           weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
         }));
@@ -652,12 +651,14 @@
           throw new TypeError("random must be a function");
         }
 
-        return (observation) =>
-          transformPrediction(
-            predictTensors(model, tf, observation),
-            observation,
+        return (observation) => {
+          const encodedObservation = encodeObservation(observation);
+          return transformPrediction(
+            predictTensors(model, tf, encodedObservation),
+            observation.legalActions,
             random
           );
+        };
       };
 
       const createPpoTrainer = (
@@ -757,7 +758,7 @@
             throw new TypeError("batch must contain at least one transition");
           }
 
-          const trainingExamples = batch.map((transition, index) => {
+          batch.forEach((transition, index) => {
             if (
               transition === null ||
               typeof transition !== "object" ||
@@ -771,10 +772,10 @@
               action,
               oldLogProbability,
               advantage,
-              targetReturn
+              targetReturn,
+              encodedObservation
             } = transition;
             validateObservation(observation);
-            const { encodedObservation } = transition;
             if (
               !Array.isArray(encodedObservation) ||
               encodedObservation.length !== observationInputSize ||
@@ -799,32 +800,24 @@
             if (!Number.isFinite(targetReturn)) {
               throw new TypeError(`batch[${index}].targetReturn must be finite`);
             }
-
-            return {
-              encodedObservation,
-              action,
-              oldLogProbability,
-              advantage,
-              targetReturn
-            };
           });
           return tf.tidy(() => {
             const observationBatch = tf.tensor2d(
-              trainingExamples.map(({ encodedObservation }) => encodedObservation),
-              [trainingExamples.length, observationInputSize]
+              batch.map(({ encodedObservation }) => encodedObservation),
+              [batch.length, observationInputSize]
             );
             const actionBatch = tf.tensor1d(
-              trainingExamples.map(({ action }) => action),
+              batch.map(({ action }) => action),
               "int32"
             );
             const oldLogProbabilityBatch = tf.tensor1d(
-              trainingExamples.map(({ oldLogProbability }) => oldLogProbability)
+              batch.map(({ oldLogProbability }) => oldLogProbability)
             );
             const advantageBatch = tf.tensor1d(
-              trainingExamples.map(({ advantage }) => advantage)
+              batch.map(({ advantage }) => advantage)
             );
             const targetReturnBatch = tf.tensor1d(
-              trainingExamples.map(({ targetReturn }) => targetReturn)
+              batch.map(({ targetReturn }) => targetReturn)
             );
             const metrics = calculateLoss(
               observationBatch,
@@ -978,6 +971,13 @@
         ).transitions;
       };
 
+      const trainOneUpdate = (config, actor, trainer, rolloutLength) => {
+        if (typeof trainer?.update !== "function") {
+          throw new TypeError("trainer must provide an update function");
+        }
+        return trainer.update(collectRollout(config, actor, rolloutLength));
+      };
+
       return {
         actionCount,
         observationInputSize,
@@ -986,7 +986,8 @@
         createActorCriticModel,
         createActor,
         createPpoTrainer,
-        collectRollout
+        collectRollout,
+        trainOneUpdate
       };
     })(mazeCode, tf);
 
@@ -1007,7 +1008,8 @@
         createActorCriticModel,
         createActor,
         createPpoTrainer,
-        collectRollout
+        collectRollout,
+        trainOneUpdate
       } = aiCode;
       const maze = generateMaze(size);
       const {
@@ -1359,7 +1361,33 @@
           "collectRollout should still reject an unknown actor action"
         );
 
-        return "Rollout collection tests passed.";
+        let updateCalls = 0;
+        const trainingMetrics = trainOneUpdate(
+          config,
+          testActor,
+          {
+            update: (batch) => {
+              updateCalls += 1;
+              return {
+                transitionCount: batch.length,
+                enriched: batch.every(
+                  ({ advantage, targetReturn }) =>
+                    Number.isFinite(advantage) &&
+                    Number.isFinite(targetReturn)
+                )
+              };
+            }
+          },
+          3
+        );
+        assertTest(
+          updateCalls === 1 &&
+            trainingMetrics.transitionCount === 3 &&
+            trainingMetrics.enriched,
+          "trainOneUpdate should pass one full rollout to the trainer"
+        );
+
+        return "Rollout collection and one-update tests passed.";
       })();
 
       const advantageTestResult = (() => {
