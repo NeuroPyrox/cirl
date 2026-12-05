@@ -476,7 +476,7 @@
       const { size, actions, environment } = mazeCode;
       const actionCount = Object.keys(actions).length;
       const observationInputSize = size * size * 2 + actionCount;
-      const encodeObservation = (observation) => {
+      const validateObservation = (observation) => {
         if (
           observation === null ||
           typeof observation !== "object" ||
@@ -499,18 +499,23 @@
           throw new TypeError("observation.legalActions must contain booleans");
         }
 
+        return observation;
+      };
+
+      const encodeObservation = (observation) => {
+        const { position, goal, legalActions } = validateObservation(observation);
         const cellCount = size * size;
         const legalActionsOffset = cellCount * 2;
         return Float32Array.from(
           { length: observationInputSize },
           (_, index) => {
             if (index < cellCount) {
-              return Number(index === observation.position);
+              return Number(index === position);
             }
             if (index < legalActionsOffset) {
-              return Number(index - cellCount === observation.goal);
+              return Number(index - cellCount === goal);
             }
-            return Number(observation.legalActions[index - legalActionsOffset]);
+            return Number(legalActions[index - legalActionsOffset]);
           }
         );
       };
@@ -561,7 +566,7 @@
 
       const actorCriticModel = createActorCriticModel(tf);
 
-      const predict = (model, tf, observation) => {
+      const predictTensors = (model, tf, observation) => {
         const encodedObservation = encodeObservation(observation);
         const prediction = tf.tidy(() => {
           const [policyLogits, valueEstimate] = model.predict(
@@ -589,6 +594,54 @@
         return prediction;
       };
 
+      const transformPrediction = (prediction, observation, random) => {
+        if (typeof random !== "function") {
+          throw new TypeError("random must be a function");
+        }
+        const legalActions = Object.values(actions).filter(
+          (action) => observation.legalActions[action]
+        );
+        if (legalActions.length === 0) {
+          throw new RangeError("observation must include at least one legal action");
+        }
+
+        const maximumLogit = Math.max(
+          ...legalActions.map((action) => prediction.policyLogits[action])
+        );
+        const actionWeights = legalActions.map((action) => ({
+          action,
+          weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
+        }));
+        const totalWeight = actionWeights.reduce(
+          (total, { weight }) => total + weight,
+          0
+        );
+        const actionProbabilities = actionWeights.map(({ action, weight }) => ({
+          action,
+          probability: weight / totalWeight
+        }));
+        const lastPositiveProbability = actionProbabilities
+          .filter(({ probability }) => probability > 0)
+          .slice(-1)[0];
+
+        const sample = random();
+        if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+          throw new RangeError("random must return a value between 0 and 1");
+        }
+
+        let cumulativeProbability = 0;
+        const selectedAction = actionProbabilities.find(({ probability }) => {
+          cumulativeProbability += probability;
+          return sample < cumulativeProbability;
+        }) ?? lastPositiveProbability;
+
+        return {
+          action: selectedAction.action,
+          logProbability: Math.log(selectedAction.probability),
+          valueEstimate: prediction.valueEstimate
+        };
+      };
+
       const createActor = (model, tf, random = Math.random) => {
         if (model === null || typeof model?.predict !== "function") {
           throw new TypeError("model must provide a predict function");
@@ -601,57 +654,17 @@
           throw new TypeError("random must be a function");
         }
 
-        return (observation) => {
-          const prediction = predict(model, tf, observation);
-
-          const legalActions = Object.values(actions).filter(
-            (action) => observation.legalActions[action]
+        return (observation) =>
+          transformPrediction(
+            predictTensors(model, tf, observation),
+            observation,
+            random
           );
-          if (legalActions.length === 0) {
-            throw new RangeError("observation must include at least one legal action");
-          }
-
-          const maximumLogit = Math.max(
-            ...legalActions.map((action) => prediction.policyLogits[action])
-          );
-          const actionWeights = legalActions.map((action) => ({
-            action,
-            weight: Math.exp(prediction.policyLogits[action] - maximumLogit)
-          }));
-          const totalWeight = actionWeights.reduce(
-            (total, { weight }) => total + weight,
-            0
-          );
-          const actionProbabilities = actionWeights.map(({ action, weight }) => ({
-            action,
-            probability: weight / totalWeight
-          }));
-          const lastPositiveProbability = actionProbabilities
-            .filter(({ probability }) => probability > 0)
-            .slice(-1)[0];
-
-          const sample = random();
-          if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
-            throw new RangeError("random must return a value between 0 and 1");
-          }
-
-          let cumulativeProbability = 0;
-          const selectedAction = actionProbabilities.find(({ probability }) => {
-            cumulativeProbability += probability;
-            return sample < cumulativeProbability;
-          }) ?? lastPositiveProbability;
-
-          return {
-            action: selectedAction.action,
-            logProbability: Math.log(selectedAction.probability),
-            valueEstimate: prediction.valueEstimate
-          };
-        };
       };
 
       const actor = createActor(actorCriticModel, tf);
       const estimateValue = (observation) =>
-        predict(actorCriticModel, tf, observation).valueEstimate;
+        predictTensors(actorCriticModel, tf, observation).valueEstimate;
 
       const createPpoTrainer = (
         model,
@@ -843,17 +856,31 @@
 
       const ppoTrainer = createPpoTrainer(actorCriticModel, tf);
 
-      const collectRollout = (config, actor, rolloutLength) => {
+      const collectRollout = (
+        config,
+        actor,
+        rolloutLength,
+        { valueEstimator = estimateValue, gamma = 0.99, lambda = 0.95 } = {}
+      ) => {
         environment.validateConfig(config);
 
         if (typeof actor !== "function") {
           throw new TypeError("actor must be a function");
+        }
+        if (typeof valueEstimator !== "function") {
+          throw new TypeError("valueEstimator must be a function");
         }
         if (!Number.isInteger(rolloutLength)) {
           throw new TypeError("rolloutLength must be an integer");
         }
         if (rolloutLength <= 0) {
           throw new RangeError("rolloutLength must be greater than 0");
+        }
+        if (!Number.isFinite(gamma) || gamma < 0 || gamma > 1) {
+          throw new RangeError("gamma must be between 0 and 1");
+        }
+        if (!Number.isFinite(lambda) || lambda < 0 || lambda > 1) {
+          throw new RangeError("lambda must be between 0 and 1");
         }
 
         const { transitions } = Array.from({ length: rolloutLength }).reduce(
@@ -910,59 +937,7 @@
           }
         );
 
-        return transitions;
-      };
-
-      const calculateAdvantagesAndReturns = (
-        transitions,
-        valueEstimator,
-        gamma = 0.99,
-        lambda = 0.95
-      ) => {
-        if (!Array.isArray(transitions)) {
-          throw new TypeError("transitions must be an array");
-        }
-        if (typeof valueEstimator !== "function") {
-          throw new TypeError("valueEstimator must be a function");
-        }
-        if (!Number.isFinite(gamma) || gamma < 0 || gamma > 1) {
-          throw new RangeError("gamma must be between 0 and 1");
-        }
-        if (!Number.isFinite(lambda) || lambda < 0 || lambda > 1) {
-          throw new RangeError("lambda must be between 0 and 1");
-        }
-
-        const validatedTransitions = transitions.map((transition, index) => {
-          if (
-            transition === null ||
-            typeof transition !== "object" ||
-            Array.isArray(transition)
-          ) {
-            throw new TypeError(`transitions[${index}] must be an object`);
-          }
-          if (typeof transition.terminated !== "boolean" ||
-              typeof transition.truncated !== "boolean") {
-            throw new TypeError(
-              `transitions[${index}] must include boolean episode flags`
-            );
-          }
-          if (!Number.isFinite(transition.reward)) {
-            throw new TypeError(`transitions[${index}].reward must be finite`);
-          }
-          if (!Number.isFinite(transition.oldValueEstimate)) {
-            throw new TypeError(
-              `transitions[${index}].oldValueEstimate must be finite`
-            );
-          }
-          if (
-            transition.nextObservation === null ||
-            typeof transition.nextObservation !== "object"
-          ) {
-            throw new TypeError(
-              `transitions[${index}].nextObservation must be an object`
-            );
-          }
-
+        const valuedTransitions = transitions.map((transition, index) => {
           const nextValueEstimate = transition.terminated
             ? 0
             : valueEstimator(transition.nextObservation);
@@ -971,11 +946,10 @@
               `valueEstimator must return a finite value for transition ${index}`
             );
           }
-
           return { ...transition, nextValueEstimate };
         });
 
-        return validatedTransitions.reduceRight(
+        return valuedTransitions.reduceRight(
           (result, transition) => {
             const episodeEnded = transition.terminated || transition.truncated;
             const temporalDifference =
@@ -1005,7 +979,6 @@
         observationInputSize,
         hiddenLayerSize,
         encodeObservation,
-        predict,
         createActorCriticModel,
         actorCriticModel,
         createActor,
@@ -1013,8 +986,7 @@
         estimateValue,
         createPpoTrainer,
         ppoTrainer,
-        collectRollout,
-        calculateAdvantagesAndReturns
+        collectRollout
       };
     })(mazeCode, tf);
 
@@ -1032,7 +1004,6 @@
         observationInputSize,
         hiddenLayerSize,
         encodeObservation,
-        predict,
         createActorCriticModel,
         actorCriticModel,
         actor,
@@ -1040,8 +1011,7 @@
         estimateValue,
         ppoTrainer,
         createPpoTrainer,
-        collectRollout,
-        calculateAdvantagesAndReturns
+        collectRollout
       } = aiCode;
       const maze = generateMaze(size);
       const {
@@ -1315,7 +1285,9 @@
             valueEstimate: 0.5
           };
         };
-        const rollout = collectRollout(config, testActor, 3);
+        const rollout = collectRollout(config, testActor, 3, {
+          valueEstimator: () => 0
+        });
 
         assertTest(
           rollout.length === 3 && actorPositions.length === 3,
@@ -1349,7 +1321,8 @@
         const truncationRollout = collectRollout(
           { ...config, goal: cellAt(20, 20), maxSteps: 1 },
           testActor,
-          2
+          2,
+          { valueEstimator: () => 0 }
         );
         assertTest(
           truncationRollout[0].truncated &&
@@ -1369,7 +1342,8 @@
             logProbability: -0.25,
             valueEstimate: 0.5
           }),
-          1
+          1,
+          { valueEstimator: () => 0 }
         );
         assertTest(
           blockedActionRollout[0].action === actions.up &&
@@ -1394,129 +1368,119 @@
       })();
 
       const advantageTestResult = (() => {
-        const transition = ({
-          reward,
-          oldValueEstimate,
-          nextPosition,
-          terminated = false,
-          truncated = false
-        }) => ({
-          observation: { position: cellAt(5, 5), goal: cellAt(6, 6), legalActions: [true, false, false, false] },
-          action: actions.up,
-          reward,
-          nextObservation: {
-            position: nextPosition,
-            goal: cellAt(6, 6),
-            legalActions: [false, true, false, false]
-          },
-          terminated,
-          truncated,
-          oldLogProbability: -0.5,
-          oldValueEstimate
+        const testMaze = {
+          size,
+          horizontalWalls: Array.from(
+            { length: size + 1 },
+            () => Array(size).fill(true)
+          ),
+          verticalWalls: Array.from(
+            { length: size },
+            () => Array(size + 1).fill(true)
+          )
+        };
+        const start = cellAt(10, 10);
+        const middle = cellAt(11, 10);
+        const goal = cellAt(12, 10);
+        testMaze.verticalWalls[10][11] = false;
+        testMaze.verticalWalls[10][12] = false;
+        const config = {
+          maze: testMaze,
+          start,
+          goal,
+          maxSteps: 3,
+          stepReward: 1,
+          goalReward: 0
+        };
+        const testActor = ({ position }) => ({
+          action: actions.right,
+          logProbability: -0.5,
+          valueEstimate: position === middle ? 0.8 : 0.5
         });
-        const valueEstimator = (observation) =>
-          ({ [cellAt(5, 6)]: 0.8, [cellAt(6, 6)]: 1.5 }[observation.position] ?? 0);
         const gamma = 0.9;
         const lambda = 0.8;
 
-        const rolloutCutoffTransition = transition({
-          reward: 1,
-          oldValueEstimate: 0.5,
-          nextPosition: cellAt(5, 6)
-        });
-        const cutoffResult = calculateAdvantagesAndReturns(
-          [rolloutCutoffTransition],
-          valueEstimator,
-          gamma,
-          lambda
+        const cutoffResult = collectRollout(
+          config,
+          testActor,
+          1,
+          { valueEstimator: () => 0.8, gamma, lambda }
         );
         assertTest(
           Math.abs(cutoffResult[0].advantage - 1.22) < 1e-12 &&
             Math.abs(cutoffResult[0].targetReturn - 1.72) < 1e-12,
-          "GAE should bootstrap the next value when a rollout ends mid-episode"
-        );
-        assertTest(
-          !("advantage" in rolloutCutoffTransition) &&
-            cutoffResult[0] !== rolloutCutoffTransition,
-          "GAE should return enriched transitions without mutating its inputs"
+          "collectRollout should calculate advantages and returns at rollout cutoffs"
         );
 
-        const terminalResult = calculateAdvantagesAndReturns(
-          [transition({
-            reward: 2,
-            oldValueEstimate: 0.5,
-            nextPosition: cellAt(6, 6),
-            terminated: true
-          })],
-          () => {
-            throw new Error("terminal transitions should not bootstrap");
-          },
-          gamma,
-          lambda
+        const terminalResult = collectRollout(
+          { ...config, goal: middle },
+          testActor,
+          1,
+          {
+            valueEstimator: () => {
+              throw new Error("terminal transitions should not bootstrap");
+            },
+            gamma,
+            lambda
+          }
         );
         assertTest(
-          terminalResult[0].advantage === 1.5 &&
-            terminalResult[0].targetReturn === 2,
-          "GAE should use zero bootstrap at a true terminal"
+          terminalResult[0].advantage === 0.5 &&
+            terminalResult[0].targetReturn === 1,
+          "collectRollout should use zero bootstrap at a true terminal"
         );
 
-        const truncatedResult = calculateAdvantagesAndReturns(
-          [
-            transition({
-              reward: 1,
-              oldValueEstimate: 0.5,
-              nextPosition: cellAt(5, 6),
-              truncated: true
-            }),
-            transition({
-              reward: 3,
-              oldValueEstimate: 1,
-              nextPosition: cellAt(6, 6),
-              terminated: true
-            })
-          ],
-          valueEstimator,
-          gamma,
-          lambda
+        const truncatedResult = collectRollout(
+          { ...config, maxSteps: 1 },
+          testActor,
+          2,
+          { valueEstimator: () => 0.8, gamma, lambda }
         );
         assertTest(
           Math.abs(truncatedResult[0].advantage - 1.22) < 1e-12 &&
-            truncatedResult[1].advantage === 2,
-          "GAE should bootstrap truncations but stop advantage flow across resets"
+            Math.abs(truncatedResult[1].advantage - 1.22) < 1e-12,
+          "collectRollout should bootstrap truncations without carrying advantages across resets"
         );
 
-        const recursiveResult = calculateAdvantagesAndReturns(
-          [
-            transition({
-              reward: 1,
-              oldValueEstimate: 0.5,
-              nextPosition: cellAt(5, 6)
-            }),
-            transition({
-              reward: 2,
-              oldValueEstimate: 0.8,
-              nextPosition: cellAt(6, 6),
-              terminated: true
-            })
-          ],
-          valueEstimator,
-          gamma,
-          lambda
+        const recursiveResult = collectRollout(
+          config,
+          testActor,
+          2,
+          { valueEstimator: (observation) =>
+            observation.position === middle ? 0.8 : 0, gamma, lambda }
         );
         assertTest(
-          Math.abs(recursiveResult[0].advantage - 2.084) < 1e-12 &&
-            recursiveResult[1].advantage === 1.2,
-          "GAE should recursively combine temporal-difference errors within an episode"
+          Math.abs(recursiveResult[0].advantage - 1.364) < 1e-12 &&
+            Math.abs(recursiveResult[1].advantage - 0.2) < 1e-12,
+          "collectRollout should recursively combine temporal-difference errors"
         );
         assertThrows(
-          () => calculateAdvantagesAndReturns([], null),
+          () => collectRollout(config, testActor, 1, { valueEstimator: null }),
           TypeError,
-          "GAE should require a value estimator"
+          "collectRollout should require a value estimator"
         );
         assertThrows(
-          () => calculateAdvantagesAndReturns([], valueEstimator, 1.1),
+          () => collectRollout(config, testActor, 1, {
+            valueEstimator: () => 0,
+            gamma: 1.1
+          }),
           RangeError,
-          "GAE should reject gamma outside [0, 1]"
+          "collectRollout should reject gamma outside [0, 1]"
+        );
+        assertThrows(
+          () => collectRollout(config, testActor, 1, {
+            valueEstimator: () => 0,
+            lambda: -0.1
+          }),
+          RangeError,
+          "collectRollout should reject lambda outside [0, 1]"
+        );
+        assertThrows(
+          () => collectRollout(config, testActor, 1, {
+            valueEstimator: () => NaN
+          }),
+          TypeError,
+          "collectRollout should reject a non-finite value estimate"
         );
 
         const actualValueEstimate = estimateValue({
@@ -1653,7 +1617,6 @@
         const firstDecision = sampleFirstAction(observation);
         const sampleSecondAction = createActor(mockModel, mockTf, () => 0.75);
         const secondDecision = sampleSecondAction(observation);
-
         assertTest(
           firstDecision.action === actions.right &&
             secondDecision.action === actions.down,
