@@ -25,6 +25,7 @@
     }
 
     #path-status,
+    #evaluation-status,
     #legend {
       font-family: sans-serif;
       margin: 0.25rem;
@@ -35,6 +36,7 @@
   <canvas id="maze" width="600" height="600" aria-label="A 30 by 30 maze"></canvas>
   <p id="legend">Blue: shortest route. Green: start. Red: goal.</p>
   <p id="path-status" role="status">The shortest route will be shown when the page loads.</p>
+  <p id="evaluation-status" role="status">Evaluation cases will be generated when the page loads.</p>
   <p id="test-status" role="status">Tests will run when the page loads.</p>
 
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -49,6 +51,27 @@
         down: 2,
         left: 3
       });
+
+      const shuffle = (items, random = Math.random) => {
+        if (!Array.isArray(items)) {
+          throw new TypeError("items must be an array");
+        }
+        if (typeof random !== "function") {
+          throw new TypeError("random must be a function");
+        }
+
+        const shuffled = [...items];
+        for (let index = shuffled.length - 1; index > 0; index -= 1) {
+          const sample = random();
+          if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+            throw new RangeError("random must return a value between 0 and 1");
+          }
+          const swapIndex = Math.floor(sample * (index + 1));
+          [shuffled[index], shuffled[swapIndex]] =
+            [shuffled[swapIndex], shuffled[index]];
+        }
+        return shuffled;
+      };
 
       const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
         if (!Number.isInteger(cellCount)) {
@@ -397,6 +420,96 @@
         return buildPath(goal);
       };
 
+      const createEvaluationCases = (
+        maze,
+        count = 100,
+        {
+          maxSteps = 512,
+          stepReward = -1,
+          goalReward = 100000,
+          random = Math.random
+        } = {}
+      ) => {
+        const cellCount = size * size;
+        if (!Number.isInteger(count)) {
+          throw new TypeError("count must be an integer");
+        }
+        if (count <= 0 || count > cellCount * (cellCount - 1)) {
+          throw new RangeError("count must be within the number of ordered cell pairs");
+        }
+        if (typeof random !== "function") {
+          throw new TypeError("random must be a function");
+        }
+        if (!Number.isInteger(maxSteps) || maxSteps <= 0) {
+          throw new RangeError("maxSteps must be a positive integer");
+        }
+        if (!Number.isFinite(stepReward) || !Number.isFinite(goalReward)) {
+          throw new TypeError("rewards must be finite numbers");
+        }
+
+        const selected = new Set();
+        const cases = [];
+        let attempts = 0;
+        while (cases.length < count) {
+          if (attempts >= count * 100) {
+            throw new RangeError("random source did not produce enough unique endpoint pairs");
+          }
+          attempts += 1;
+          const endpoints = endpointsFromRandomValues(
+            cellCount,
+            random(),
+            random()
+          );
+          const key = `${endpoints.start}:${endpoints.goal}`;
+          if (selected.has(key)) {
+            continue;
+          }
+          selected.add(key);
+
+          const bfsPath = shortestPath(maze, endpoints.start, endpoints.goal);
+          if (bfsPath === null) {
+            throw new Error("evaluation endpoints must be connected by a BFS path");
+          }
+          const bfsMoves = bfsPath.length - 1;
+          const reachesGoal = bfsMoves <= maxSteps;
+          cases.push({
+            maze,
+            ...endpoints,
+            maxSteps,
+            stepReward,
+            goalReward,
+            bfsPath,
+            bfsMoves,
+            bfsScore: stepReward * Math.min(bfsMoves, maxSteps) +
+              (reachesGoal ? goalReward : 0)
+          });
+        }
+        return cases;
+      };
+
+      const splitEvaluationCases = (
+        cases,
+        trainingFraction = 0.8,
+        random = Math.random
+      ) => {
+        if (!Array.isArray(cases) || cases.length < 2) {
+          throw new TypeError("cases must contain at least two items");
+        }
+        if (!Number.isFinite(trainingFraction) ||
+            trainingFraction <= 0 || trainingFraction >= 1) {
+          throw new RangeError("trainingFraction must be between 0 and 1");
+        }
+        const shuffled = shuffle(cases, random);
+        const trainingCount = Math.min(
+          shuffled.length - 1,
+          Math.max(1, Math.round(shuffled.length * trainingFraction))
+        );
+        return {
+          trainingCases: shuffled.slice(0, trainingCount),
+          testCases: shuffled.slice(trainingCount)
+        };
+      };
+
       const validateWallGrid = (walls, rowCount, columnCount, name) => {
         if (!Array.isArray(walls) || walls.length !== rowCount) {
           throw new TypeError(`${name} must contain ${rowCount} rows`);
@@ -456,6 +569,8 @@
         move,
         step,
         shortestPath,
+        createEvaluationCases,
+        splitEvaluationCases,
         validateConfig
       };
     })();
@@ -465,15 +580,18 @@
       maxSteps,
       actions,
       endpointsFromRandomValues,
+      shuffle,
       generateMaze,
       drawMaze,
       drawPath,
+      createEvaluationCases: environment.createEvaluationCases,
+      splitEvaluationCases: environment.splitEvaluationCases,
       environment
     };
     })();
 
     const aiCode = ((mazeCode, tf) => {
-      const { size, actions, environment } = mazeCode;
+      const { size, actions, environment, shuffle } = mazeCode;
       const actionCount = Object.keys(actions).length;
       const observationInputSize = size * size * 2 + actionCount;
       const validateObservation = (observation) => {
@@ -1026,11 +1144,188 @@
         );
       };
 
-      const trainOneUpdate = (config, actor, trainer, rolloutLength) => {
+      const trainOneUpdate = (
+        config,
+        actor,
+        trainer,
+        rolloutLength,
+        { epochs = 1, minibatchSize = rolloutLength, random = Math.random } = {}
+      ) => {
         if (typeof trainer?.update !== "function") {
           throw new TypeError("trainer must provide an update function");
         }
-        return trainer.update(collectRollout(config, actor, rolloutLength));
+        if (!Number.isInteger(rolloutLength)) {
+          throw new TypeError("rolloutLength must be an integer");
+        }
+        if (rolloutLength <= 0) {
+          throw new RangeError("rolloutLength must be greater than 0");
+        }
+        if (!Number.isInteger(epochs)) {
+          throw new TypeError("epochs must be an integer");
+        }
+        if (epochs <= 0) {
+          throw new RangeError("epochs must be a positive integer");
+        }
+        if (!Number.isInteger(minibatchSize)) {
+          throw new TypeError("minibatchSize must be an integer");
+        }
+        if (minibatchSize <= 0) {
+          throw new RangeError("minibatchSize must be a positive integer");
+        }
+        if (typeof random !== "function") {
+          throw new TypeError("random must be a function");
+        }
+
+        const rollout = collectRollout(config, actor, rolloutLength);
+        const minibatchCount = Math.ceil(rollout.length / minibatchSize);
+        return Array.from({ length: epochs }).flatMap(() => {
+          const shuffled = shuffle(rollout, random);
+          return Array.from({ length: minibatchCount }, (_, index) =>
+            trainer.update(
+              shuffled.slice(index * minibatchSize, (index + 1) * minibatchSize)
+            )
+          );
+        });
+      };
+
+      const evaluateCases = (cases, actor) => {
+        if (!Array.isArray(cases) || cases.length === 0) {
+          throw new TypeError("cases must contain at least one item");
+        }
+        if (typeof actor !== "function") {
+          throw new TypeError("actor must be a function");
+        }
+
+        const results = cases.map((config, index) => {
+          environment.validateConfig(config);
+          let state = environment.createInitialState(config);
+          let score = 0;
+          let moves = 0;
+          while (!state.terminated && !state.truncated) {
+            const observation = environment.getObservation(config, state);
+            const decision = actor(observation);
+            if (
+              decision === null ||
+              typeof decision !== "object" ||
+              !Number.isInteger(decision.action)
+            ) {
+              throw new TypeError(`actor must return a valid decision for case ${index}`);
+            }
+            const result = environment.step(config, state, decision.action);
+            score += result.reward;
+            moves += 1;
+            state = result.state;
+          }
+          return {
+            score,
+            success: state.terminated,
+            moves,
+            bfsScore: config.bfsScore,
+            bfsMoves: config.bfsMoves
+          };
+        });
+
+        return {
+          caseCount: results.length,
+          meanScore: results.reduce((sum, { score }) => sum + score, 0) /
+            results.length,
+          successRate: results.filter(({ success }) => success).length /
+            results.length,
+          meanMoves: results.reduce((sum, { moves }) => sum + moves, 0) /
+            results.length,
+          meanBfsScore: results.reduce((sum, { bfsScore }) => sum + bfsScore, 0) /
+            results.length,
+          meanBfsMoves: results.reduce((sum, { bfsMoves }) => sum + bfsMoves, 0) /
+            results.length
+        };
+      };
+
+      const train = async (
+        config,
+        actor,
+        trainer,
+        {
+          updates = 100,
+          rolloutLength = 512,
+          epochs = 1,
+          minibatchSize = rolloutLength,
+          random = Math.random,
+          evaluationSets,
+          checkpointInterval = 10,
+          onProgress = () => {},
+          onCheckpoint = () => {},
+          yieldControl = () => tf.nextFrame()
+        } = {}
+      ) => {
+        if (!Number.isInteger(updates)) {
+          throw new TypeError("updates must be an integer");
+        }
+        if (updates <= 0) {
+          throw new RangeError("updates must be a positive integer");
+        }
+        if (typeof onProgress !== "function") {
+          throw new TypeError("onProgress must be a function");
+        }
+        if (!Number.isInteger(checkpointInterval)) {
+          throw new TypeError("checkpointInterval must be an integer");
+        }
+        if (checkpointInterval <= 0) {
+          throw new RangeError("checkpointInterval must be positive");
+        }
+        if (typeof onCheckpoint !== "function") {
+          throw new TypeError("onCheckpoint must be a function");
+        }
+        if (
+          evaluationSets !== undefined &&
+          (
+            !Array.isArray(evaluationSets.trainingCases) ||
+            evaluationSets.trainingCases.length === 0 ||
+            !Array.isArray(evaluationSets.testCases) ||
+            evaluationSets.testCases.length === 0
+          )
+        ) {
+          throw new TypeError("evaluationSets must contain trainingCases and testCases");
+        }
+        if (typeof yieldControl !== "function") {
+          throw new TypeError("yieldControl must be a function");
+        }
+
+        const progress = [];
+        for (let update = 1; update <= updates; update += 1) {
+          let trainingConfig = config;
+          if (evaluationSets) {
+            const sample = random();
+            if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+              throw new RangeError("random must return a value between 0 and 1");
+            }
+            trainingConfig = evaluationSets.trainingCases[
+              Math.floor(sample * evaluationSets.trainingCases.length)
+            ];
+          }
+          const minibatchMetrics = trainOneUpdate(
+            trainingConfig,
+            actor,
+            trainer,
+            rolloutLength,
+            { epochs, minibatchSize, random }
+          );
+          const report = { update, updateCount: updates, minibatchMetrics };
+          if (evaluationSets &&
+              (update % checkpointInterval === 0 || update === updates)) {
+            const checkpoint = {
+              update,
+              updateCount: updates,
+              training: evaluateCases(evaluationSets.trainingCases, actor),
+              test: evaluateCases(evaluationSets.testCases, actor)
+            };
+            report.evaluation = checkpoint;
+            onCheckpoint(checkpoint);
+          }
+          progress.push(report);
+          onProgress(report);
+          await yieldControl();
+        }
+        return progress;
       };
 
       return {
@@ -1043,17 +1338,21 @@
         createPpoTrainer,
         collectRollout,
         trainOneUpdate,
+        evaluateCases,
+        train,
         normalizeAdvantages
       };
     })(mazeCode, tf);
 
-    const test = (mazeCode, aiCode) => {
+    const test = async (mazeCode, aiCode) => {
       const {
         size,
         maxSteps,
         actions,
         endpointsFromRandomValues,
         generateMaze,
+        createEvaluationCases,
+        splitEvaluationCases,
         environment
       } = mazeCode;
       const {
@@ -1066,6 +1365,7 @@
         createPpoTrainer,
         collectRollout,
         trainOneUpdate,
+        train,
         normalizeAdvantages
       } = aiCode;
       const maze = generateMaze(size);
@@ -1307,7 +1607,7 @@
         return "Initial state tests passed.";
       })();
 
-      const rolloutTestResult = (() => {
+      const rolloutTestResult = (async () => {
         const testMaze = {
           size,
           horizontalWalls: Array.from(
@@ -1419,12 +1719,20 @@
         );
 
         let updateCalls = 0;
+        let trainingDecision = 0;
+        const updateBatches = [];
         const trainingMetrics = trainOneUpdate(
           config,
-          testActor,
+          (observation) => ({
+            ...testActor(observation),
+            valueEstimate: ++trainingDecision
+          }),
           {
             update: (batch) => {
               updateCalls += 1;
+              updateBatches.push(
+                batch.map(({ oldValueEstimate }) => oldValueEstimate)
+              );
               return {
                 transitionCount: batch.length,
                 enriched: batch.every(
@@ -1432,21 +1740,139 @@
                     Number.isFinite(advantage) &&
                     Number.isFinite(targetReturn)
                 ),
-                normalized: batch.every(({ advantage }) => advantage === 0)
+                normalized: batch.every(
+                  ({ advantage }) => Number.isFinite(advantage)
+                )
               };
+            }
+          },
+          3,
+          { epochs: 2, minibatchSize: 2, random: () => 0.5 }
+        );
+        assertTest(
+          updateCalls === 4 &&
+            trainingMetrics.map(({ transitionCount }) => transitionCount)
+              .join(",") === "2,1,2,1" &&
+            updateBatches.map((batch) => batch.join(",")).join("|") ===
+              "1,3|2|1,3|2" &&
+            trainingMetrics.every(({ enriched, normalized }) =>
+              enriched && normalized
+            ),
+          "trainOneUpdate should shuffle each epoch and train full and partial minibatches"
+        );
+        assertThrows(
+          () => trainOneUpdate(
+            config,
+            testActor,
+            { update: () => null },
+            3,
+            { epochs: 0 }
+          ),
+          RangeError,
+          "trainOneUpdate should reject non-positive epochs"
+        );
+        assertThrows(
+          () => trainOneUpdate(
+            config,
+            testActor,
+            { update: () => null },
+            3,
+            { minibatchSize: 0 }
+          ),
+          RangeError,
+          "trainOneUpdate should reject non-positive minibatch sizes"
+        );
+
+        let defaultUpdateCalls = 0;
+        const defaultUpdateMetrics = trainOneUpdate(
+          config,
+          testActor,
+          {
+            update: (batch) => {
+              defaultUpdateCalls += 1;
+              return batch.length;
             }
           },
           3
         );
         assertTest(
-          updateCalls === 1 &&
-            trainingMetrics.transitionCount === 3 &&
-            trainingMetrics.enriched &&
-            trainingMetrics.normalized,
-          "trainOneUpdate should pass one full rollout to the trainer"
+          defaultUpdateCalls === 1 && defaultUpdateMetrics[0] === 3,
+          "trainOneUpdate should default to one full-rollout update"
         );
 
-        return "Rollout collection and one-update tests passed.";
+        const progressReports = [];
+        const checkpointReports = [];
+        const trainingEvents = [];
+        let trainingUpdates = 0;
+        let yieldCalls = 0;
+        const trainingProgress = await train(
+          config,
+          testActor,
+          {
+            update: (batch) => {
+              trainingUpdates += 1;
+              return {
+                loss: batch.length,
+                policyLoss: 0.1,
+                valueLoss: 0.2,
+                entropy: 0.3
+              };
+            }
+          },
+          {
+            updates: 2,
+            rolloutLength: 3,
+            checkpointInterval: 1,
+            evaluationSets: {
+              trainingCases: [{
+                ...config,
+                bfsMoves: 1,
+                bfsScore: config.stepReward + config.goalReward
+              }],
+              testCases: [{
+                ...config,
+                bfsMoves: 1,
+                bfsScore: config.stepReward + config.goalReward
+              }]
+            },
+            onProgress: (report) => {
+              progressReports.push(report);
+              trainingEvents.push(`progress${report.update}`);
+            },
+            onCheckpoint: (report) => checkpointReports.push(report),
+            yieldControl: async () => {
+              yieldCalls += 1;
+              trainingEvents.push(`yield${yieldCalls}`);
+            }
+          }
+        );
+        assertTest(
+          trainingUpdates === 2 &&
+            trainingProgress.length === 2 &&
+            progressReports.length === 2 &&
+            yieldCalls === 2 &&
+            checkpointReports.length === 2 &&
+            progressReports.every(
+              ({ update, updateCount, minibatchMetrics, evaluation }) =>
+                updateCount === 2 &&
+                minibatchMetrics.length === 1 &&
+                Number.isFinite(minibatchMetrics[0].loss) &&
+                evaluation?.update === update &&
+                evaluation.training.successRate === 1 &&
+                evaluation.test.successRate === 1 &&
+                evaluation.training.meanScore ===
+                  config.stepReward + config.goalReward &&
+                evaluation.test.meanScore ===
+                  config.stepReward + config.goalReward &&
+                evaluation.training.meanMoves === 1 &&
+                evaluation.test.meanMoves === 1
+            ) &&
+            trainingEvents.join(",") ===
+              "progress1,yield1,progress2,yield2",
+          "train should checkpoint both evaluation sets and yield between updates"
+        );
+
+        return "Rollout, minibatch, and training-loop tests passed.";
       })();
 
       const advantageTestResult = (() => {
@@ -2207,7 +2633,62 @@
           "shortestPath should reject a non-integer goal cell"
         );
 
-        return "Shortest path tests passed.";
+        const evaluationMaze = generateMaze(size);
+        const endpointRolls = [0, 0, 0.01, 0, 0.02, 0];
+        let endpointRollIndex = 0;
+        const evaluationCases = createEvaluationCases(
+          evaluationMaze,
+          3,
+          {
+            random: () => endpointRolls[endpointRollIndex++]
+          }
+        );
+        assertTest(
+          evaluationCases.length === 3 &&
+            evaluationCases.every(({ maze }) => maze === evaluationMaze) &&
+            new Set(
+              evaluationCases.map(({ start, goal }) => `${start}:${goal}`)
+            ).size === 3 &&
+            evaluationCases.every(
+              ({
+                maxSteps,
+                stepReward,
+                goalReward,
+                bfsPath,
+                bfsMoves,
+                bfsScore
+              }) =>
+                maxSteps === 512 &&
+                stepReward === -1 &&
+                goalReward === 100000 &&
+                bfsMoves === bfsPath.length - 1 &&
+                bfsScore === -Math.min(bfsMoves, maxSteps) +
+                  (bfsMoves <= maxSteps ? goalReward : 0)
+            ),
+          "createEvaluationCases should create unique fixed-reward cases with BFS scores"
+        );
+        const evaluationSplit = splitEvaluationCases(
+          evaluationCases,
+          2 / 3,
+          () => 0.5
+        );
+        assertTest(
+          evaluationSplit.trainingCases.length === 2 &&
+            evaluationSplit.testCases.length === 1 &&
+            new Set([
+              ...evaluationSplit.trainingCases,
+              ...evaluationSplit.testCases
+            ]).size === evaluationCases.length &&
+            evaluationCases.every((item) =>
+              [
+                ...evaluationSplit.trainingCases,
+                ...evaluationSplit.testCases
+              ].includes(item)
+            ),
+          "splitEvaluationCases should make disjoint training and test sets"
+        );
+
+        return "Shortest path and evaluation case tests passed.";
       })();
 
       const moveTestResult = (() => {
@@ -2277,13 +2758,14 @@
         return "Movement tests passed.";
       })();
 
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestResult} ${advantageTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      const rolloutTestMessage = await rolloutTestResult;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestMessage} ${advantageTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     };
 
-    window.addEventListener("load", () => {
+    window.addEventListener("load", async () => {
       const status = document.querySelector("#test-status");
       try {
-        status.textContent = test(mazeCode, aiCode);
+        status.textContent = await test(mazeCode, aiCode);
       } catch (error) {
         status.textContent = `Page tests failed: ${error.message}`;
         throw error;
@@ -2291,6 +2773,14 @@
     });
 
     const maze = mazeCode.generateMaze(mazeCode.size);
+    const evaluationCases = mazeCode.splitEvaluationCases(
+      mazeCode.createEvaluationCases(maze)
+    );
+    const longestEvaluationPath = Math.max(
+      ...evaluationCases.trainingCases
+        .concat(evaluationCases.testCases)
+        .map(({ bfsMoves }) => bfsMoves)
+    );
     const { start, goal } = mazeCode.endpointsFromRandomValues(
       mazeCode.size * mazeCode.size,
       Math.random(),
@@ -2306,6 +2796,11 @@
     mazeCode.drawPath(context, maze, canvas.width, path);
     document.querySelector("#path-status").textContent =
       `Shortest path: ${path.length - 1} moves (start cell ${start}, goal cell ${goal}).`;
+    document.querySelector("#evaluation-status").textContent =
+      `Evaluation: ${evaluationCases.trainingCases.length} training and ` +
+      `${evaluationCases.testCases.length} test pairs on this maze; ` +
+      `maxSteps 512, step reward -1, goal reward 100,000; ` +
+      `longest BFS path ${longestEvaluationPath} moves.`;
   </script>
 </body>
 </html>
