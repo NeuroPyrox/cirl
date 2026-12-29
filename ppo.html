@@ -305,19 +305,6 @@
           isActionLegal(maze, position, actions.left)
         ];
 
-        const getObservation = (config, state) => ({
-          position: state.position,
-          goal: config.goal,
-          legalActions: getLegalActions(config.maze, state.position)
-        });
-
-        const createInitialState = (config) => ({
-          position: config.start,
-          steps: 0,
-          terminated: false,
-          truncated: false
-        });
-
         const move = (maze, position, action) => {
           if (!isActionLegal(maze, position, action)) {
             return position;
@@ -409,15 +396,32 @@
           return buildPath(goal);
         };
 
+        const validateWallGrid = (walls, rowCount, columnCount, name) => {
+          if (!Array.isArray(walls) || walls.length !== rowCount) {
+            throw new TypeError(`${name} must contain ${rowCount} rows`);
+          }
+
+          walls.forEach((row, rowIndex) => {
+            if (!Array.isArray(row) || row.length !== columnCount) {
+              throw new TypeError(
+                `${name}[${rowIndex}] must contain ${columnCount} walls`
+              );
+            }
+            if (row.some((wall) => typeof wall !== "boolean")) {
+              throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+            }
+          });
+        };
+
+        // TODO The following functions probably belong in some module for connecting the maze with the AI.
+
         const createEvaluationCases = (
           maze,
           count = 100,
-          {
-            maxSteps = 512,
-            stepReward = -1,
-            goalReward = 100000,
-            random = Math.random
-          } = {}
+          maxSteps = 512,
+          stepReward = -1,
+          goalReward = 100000,
+          random = Math.random
         ) => {
           const cellCount = size * size;
           if (!Number.isInteger(count)) {
@@ -499,22 +503,18 @@
           };
         };
 
-        const validateWallGrid = (walls, rowCount, columnCount, name) => {
-          if (!Array.isArray(walls) || walls.length !== rowCount) {
-            throw new TypeError(`${name} must contain ${rowCount} rows`);
-          }
+        const getObservation = (config, state) => ({
+          position: state.position,
+          goal: config.goal,
+          legalActions: getLegalActions(config.maze, state.position)
+        });
 
-          walls.forEach((row, rowIndex) => {
-            if (!Array.isArray(row) || row.length !== columnCount) {
-              throw new TypeError(
-                `${name}[${rowIndex}] must contain ${columnCount} walls`
-              );
-            }
-            if (row.some((wall) => typeof wall !== "boolean")) {
-              throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
-            }
-          });
-        };
+        const createInitialState = (config) => ({
+          position: config.start,
+          steps: 0,
+          terminated: false,
+          truncated: false
+        });
 
         const validateConfig = (config) => {
           if (config === null || typeof config !== "object" || Array.isArray(config)) {
@@ -573,8 +573,6 @@
         generateMaze,
         drawMaze,
         drawPath,
-        createEvaluationCases: environment.createEvaluationCases,
-        splitEvaluationCases: environment.splitEvaluationCases,
         environment
       };
     })();
