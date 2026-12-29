@@ -104,17 +104,6 @@
           visited: createGrid(size, size, false)
         });
 
-        const shuffle = (items, random = Math.random) => {
-          if (items.length === 0) {
-            return [];
-          }
-
-          const randomIndex = Math.floor(random() * items.length);
-          const [selected] = items.filter((_, index) => index === randomIndex);
-          const remaining = items.filter((_, index) => index !== randomIndex);
-          return [selected, ...shuffle(remaining, random)];
-        };
-
         const neighborsOf = (x, y) => [
           ["top", x, y - 1],
           ["right", x + 1, y],
