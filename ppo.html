@@ -175,419 +175,419 @@
           generateFrom(createMaze(size), 0, 0, random);
 
         return generateMaze;
-    })();
+      })();
 
-    const drawMaze = (() => {
-      const wallSegments = (maze, canvasSize) => {
-        const cellSize = canvasSize / maze.size;
-        const horizontal = maze.horizontalWalls.flatMap((row, y) =>
-          row.flatMap((wall, x) =>
-            wall
-            ? [[[x * cellSize, y * cellSize], [(x + 1) * cellSize, y * cellSize]]]
-            : []
-          )
-        );
-        const vertical = maze.verticalWalls.flatMap((row, y) =>
-          row.flatMap((wall, x) =>
-            wall
-            ? [[[x * cellSize, y * cellSize], [x * cellSize, (y + 1) * cellSize]]]
-            : []
-          )
-        );
-
-        return [...horizontal, ...vertical];
-      };
-
-      const drawMaze = (context, maze, canvasSize) => {
-        context.clearRect(0, 0, canvasSize, canvasSize);
-        context.fillStyle = "white";
-        context.fillRect(0, 0, canvasSize, canvasSize);
-        context.beginPath();
-        context.strokeStyle = "black";
-        context.lineWidth = 2;
-        wallSegments(maze, canvasSize).forEach(([[startX, startY], [endX, endY]]) => {
-          context.moveTo(startX, startY);
-          context.lineTo(endX, endY);
-        });
-        context.stroke();
-      };
-
-      return drawMaze;
-    })();
-
-    const drawPath = (() => {
-      const cellCenters = (maze, canvasSize, path) => {
-        const cellSize = canvasSize / maze.size;
-        return path.map((cell) => ({
-          x: ((cell % maze.size) + 0.5) * cellSize,
-          y: (Math.floor(cell / maze.size) + 0.5) * cellSize
-        }));
-      };
-
-      const drawMarker = (context, { x, y }, color, radius) => {
-        context.beginPath();
-        context.fillStyle = color;
-        context.arc(x, y, radius, 0, Math.PI * 2);
-        context.fill();
-      };
-
-      const drawPath = (context, maze, canvasSize, path) => {
-        const cellSize = canvasSize / maze.size;
-        const centers = cellCenters(maze, canvasSize, path);
-
-        context.beginPath();
-        context.strokeStyle = "#2563eb";
-        context.lineWidth = Math.max(3, cellSize * 0.22);
-        context.lineCap = "round";
-        centers.forEach(({ x, y }, index) => {
-          if (index === 0) {
-            context.moveTo(x, y);
-          } else {
-            context.lineTo(x, y);
-          }
-        });
-        context.stroke();
-
-        drawMarker(context, centers[0], "#16a34a", cellSize * 0.28);
-        drawMarker(
-          context,
-          centers[centers.length - 1],
-          "#dc2626",
-          cellSize * 0.28
-        );
-      };
-
-      return drawPath;
-    })();
-
-    const environment = (() => {
-      const coordinatesOf = (cell) => {
-        if (!Number.isInteger(cell)) {
-          throw new TypeError("cell must be an integer");
-        }
-        if (cell < 0 || cell >= size * size) {
-          throw new RangeError(`cell must be between 0 and ${size * size - 1}`);
-        }
-
-        return {
-          x: cell % size,
-          y: Math.floor(cell / size)
-        };
-      };
-
-      const cellAt = (x, y) => {
-        if (!Number.isInteger(x)) {
-          throw new TypeError("x must be an integer");
-        }
-        if (!Number.isInteger(y)) {
-          throw new TypeError("y must be an integer");
-        }
-        if (x < 0 || x >= size) {
-          throw new RangeError(`x must be between 0 and ${size - 1}`);
-        }
-        if (y < 0 || y >= size) {
-          throw new RangeError(`y must be between 0 and ${size - 1}`);
-        }
-
-        return y * size + x;
-      };
-
-      const isActionLegal = (maze, position, action) => {
-        const { x, y } = coordinatesOf(position);
-
-        switch (action) {
-          case actions.up:
-            return y > 0 && maze.horizontalWalls[y][x] === false;
-          case actions.right:
-            return x < size - 1 && maze.verticalWalls[y][x + 1] === false;
-          case actions.down:
-            return y < size - 1 && maze.horizontalWalls[y + 1][x] === false;
-          case actions.left:
-            return x > 0 && maze.verticalWalls[y][x] === false;
-          default:
-            throw new TypeError("action must be up, right, down, or left");
-        }
-      };
-
-      const getLegalActions = (maze, position) => [
-        isActionLegal(maze, position, actions.up),
-        isActionLegal(maze, position, actions.right),
-        isActionLegal(maze, position, actions.down),
-        isActionLegal(maze, position, actions.left)
-      ];
-
-      const getObservation = (config, state) => ({
-        position: state.position,
-        goal: config.goal,
-        legalActions: getLegalActions(config.maze, state.position)
-      });
-
-      const createInitialState = (config) => ({
-        position: config.start,
-        steps: 0,
-        terminated: false,
-        truncated: false
-      });
-
-      const move = (maze, position, action) => {
-        if (!isActionLegal(maze, position, action)) {
-          return position;
-        }
-
-        const { x, y } = coordinatesOf(position);
-        switch (action) {
-          case actions.up:
-            return cellAt(x, y - 1);
-          case actions.right:
-            return cellAt(x + 1, y);
-          case actions.down:
-            return cellAt(x, y + 1);
-          case actions.left:
-            return cellAt(x - 1, y);
-        }
-      };
-
-      const step = (config, state, action) => {
-        if (state.terminated || state.truncated) {
-          throw new Error("cannot step an episode that has ended");
-        }
-
-        const position = move(config.maze, state.position, action);
-        const steps = state.steps + 1;
-        const terminated = position === config.goal;
-        const truncated = !terminated && steps >= config.maxSteps;
-        const nextState = { position, steps, terminated, truncated };
-
-        return {
-          state: nextState,
-          observation: getObservation(config, nextState),
-          reward: config.stepReward + (terminated ? config.goalReward : 0),
-          terminated,
-          truncated
-        };
-      };
-
-      const shortestPath = (maze, start, goal) => {
-        coordinatesOf(start);
-        coordinatesOf(goal);
-
-        const actionOrder = [
-          actions.up,
-          actions.right,
-          actions.down,
-          actions.left
-        ];
-        const legalNeighbors = (position) =>
-          actionOrder
-            .filter((action) => isActionLegal(maze, position, action))
-            .map((action) => move(maze, position, action));
-        const search = (frontier, previousCell) => {
-          if (frontier.length === 0 || previousCell.has(goal)) {
-            return previousCell;
-          }
-
-          const nextLayer = frontier.reduce(
-            (searchState, position) =>
-              legalNeighbors(position).reduce(
-                (nextState, nextPosition) =>
-                  nextState.previousCell.has(nextPosition)
-                    ? nextState
-                    : {
-                        frontier: [...nextState.frontier, nextPosition],
-                        previousCell: new Map([
-                          ...nextState.previousCell,
-                          [nextPosition, position]
-                        ])
-                      },
-                searchState
-              ),
-            { frontier: [], previousCell }
+      const drawMaze = (() => {
+        const wallSegments = (maze, canvasSize) => {
+          const cellSize = canvasSize / maze.size;
+          const horizontal = maze.horizontalWalls.flatMap((row, y) =>
+            row.flatMap((wall, x) =>
+              wall
+              ? [[[x * cellSize, y * cellSize], [(x + 1) * cellSize, y * cellSize]]]
+              : []
+            )
+          );
+          const vertical = maze.verticalWalls.flatMap((row, y) =>
+            row.flatMap((wall, x) =>
+              wall
+              ? [[[x * cellSize, y * cellSize], [x * cellSize, (y + 1) * cellSize]]]
+              : []
+            )
           );
 
-          return search(nextLayer.frontier, nextLayer.previousCell);
+          return [...horizontal, ...vertical];
         };
-        const previousCell = search([start], new Map([[start, null]]));
 
-        if (!previousCell.has(goal)) {
-          return null;
-        }
-
-        const buildPath = (position) =>
-          position === null
-            ? []
-            : [...buildPath(previousCell.get(position)), position];
-
-        return buildPath(goal);
-      };
-
-      const createEvaluationCases = (
-        maze,
-        count = 100,
-        {
-          maxSteps = 512,
-          stepReward = -1,
-          goalReward = 100000,
-          random = Math.random
-        } = {}
-      ) => {
-        const cellCount = size * size;
-        if (!Number.isInteger(count)) {
-          throw new TypeError("count must be an integer");
-        }
-        if (count <= 0 || count > cellCount * (cellCount - 1)) {
-          throw new RangeError("count must be within the number of ordered cell pairs");
-        }
-        if (typeof random !== "function") {
-          throw new TypeError("random must be a function");
-        }
-        if (!Number.isInteger(maxSteps) || maxSteps <= 0) {
-          throw new RangeError("maxSteps must be a positive integer");
-        }
-        if (!Number.isFinite(stepReward) || !Number.isFinite(goalReward)) {
-          throw new TypeError("rewards must be finite numbers");
-        }
-
-        const selected = new Set();
-        const cases = [];
-        let attempts = 0;
-        while (cases.length < count) {
-          if (attempts >= count * 100) {
-            throw new RangeError("random source did not produce enough unique endpoint pairs");
-          }
-          attempts += 1;
-          const endpoints = endpointsFromRandomValues(
-            cellCount,
-            random(),
-            random()
-          );
-          const key = `${endpoints.start}:${endpoints.goal}`;
-          if (selected.has(key)) {
-            continue;
-          }
-          selected.add(key);
-
-          const bfsPath = shortestPath(maze, endpoints.start, endpoints.goal);
-          if (bfsPath === null) {
-            throw new Error("evaluation endpoints must be connected by a BFS path");
-          }
-          const bfsMoves = bfsPath.length - 1;
-          const reachesGoal = bfsMoves <= maxSteps;
-          cases.push({
-            maze,
-            ...endpoints,
-            maxSteps,
-            stepReward,
-            goalReward,
-            bfsPath,
-            bfsMoves,
-            bfsScore: stepReward * Math.min(bfsMoves, maxSteps) +
-              (reachesGoal ? goalReward : 0)
+        const drawMaze = (context, maze, canvasSize) => {
+          context.clearRect(0, 0, canvasSize, canvasSize);
+          context.fillStyle = "white";
+          context.fillRect(0, 0, canvasSize, canvasSize);
+          context.beginPath();
+          context.strokeStyle = "black";
+          context.lineWidth = 2;
+          wallSegments(maze, canvasSize).forEach(([[startX, startY], [endX, endY]]) => {
+            context.moveTo(startX, startY);
+            context.lineTo(endX, endY);
           });
-        }
-        return cases;
-      };
-
-      const splitEvaluationCases = (
-        cases,
-        trainingFraction = 0.8,
-        random = Math.random
-      ) => {
-        if (!Array.isArray(cases) || cases.length < 2) {
-          throw new TypeError("cases must contain at least two items");
-        }
-        if (!Number.isFinite(trainingFraction) ||
-            trainingFraction <= 0 || trainingFraction >= 1) {
-          throw new RangeError("trainingFraction must be between 0 and 1");
-        }
-        const shuffled = shuffle(cases, random);
-        const trainingCount = Math.min(
-          shuffled.length - 1,
-          Math.max(1, Math.round(shuffled.length * trainingFraction))
-        );
-        return {
-          trainingCases: shuffled.slice(0, trainingCount),
-          testCases: shuffled.slice(trainingCount)
+          context.stroke();
         };
-      };
 
-      const validateWallGrid = (walls, rowCount, columnCount, name) => {
-        if (!Array.isArray(walls) || walls.length !== rowCount) {
-          throw new TypeError(`${name} must contain ${rowCount} rows`);
-        }
+        return drawMaze;
+      })();
 
-        walls.forEach((row, rowIndex) => {
-          if (!Array.isArray(row) || row.length !== columnCount) {
-            throw new TypeError(
-              `${name}[${rowIndex}] must contain ${columnCount} walls`
-            );
+      const drawPath = (() => {
+        const cellCenters = (maze, canvasSize, path) => {
+          const cellSize = canvasSize / maze.size;
+          return path.map((cell) => ({
+            x: ((cell % maze.size) + 0.5) * cellSize,
+            y: (Math.floor(cell / maze.size) + 0.5) * cellSize
+          }));
+        };
+
+        const drawMarker = (context, { x, y }, color, radius) => {
+          context.beginPath();
+          context.fillStyle = color;
+          context.arc(x, y, radius, 0, Math.PI * 2);
+          context.fill();
+        };
+
+        const drawPath = (context, maze, canvasSize, path) => {
+          const cellSize = canvasSize / maze.size;
+          const centers = cellCenters(maze, canvasSize, path);
+
+          context.beginPath();
+          context.strokeStyle = "#2563eb";
+          context.lineWidth = Math.max(3, cellSize * 0.22);
+          context.lineCap = "round";
+          centers.forEach(({ x, y }, index) => {
+            if (index === 0) {
+              context.moveTo(x, y);
+            } else {
+              context.lineTo(x, y);
+            }
+          });
+          context.stroke();
+
+          drawMarker(context, centers[0], "#16a34a", cellSize * 0.28);
+          drawMarker(
+            context,
+            centers[centers.length - 1],
+            "#dc2626",
+            cellSize * 0.28
+          );
+        };
+
+        return drawPath;
+      })();
+
+      const environment = (() => {
+        const coordinatesOf = (cell) => {
+          if (!Number.isInteger(cell)) {
+            throw new TypeError("cell must be an integer");
           }
-          if (row.some((wall) => typeof wall !== "boolean")) {
-            throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+          if (cell < 0 || cell >= size * size) {
+            throw new RangeError(`cell must be between 0 and ${size * size - 1}`);
           }
+
+          return {
+            x: cell % size,
+            y: Math.floor(cell / size)
+          };
+        };
+
+        const cellAt = (x, y) => {
+          if (!Number.isInteger(x)) {
+            throw new TypeError("x must be an integer");
+          }
+          if (!Number.isInteger(y)) {
+            throw new TypeError("y must be an integer");
+          }
+          if (x < 0 || x >= size) {
+            throw new RangeError(`x must be between 0 and ${size - 1}`);
+          }
+          if (y < 0 || y >= size) {
+            throw new RangeError(`y must be between 0 and ${size - 1}`);
+          }
+
+          return y * size + x;
+        };
+
+        const isActionLegal = (maze, position, action) => {
+          const { x, y } = coordinatesOf(position);
+
+          switch (action) {
+            case actions.up:
+              return y > 0 && maze.horizontalWalls[y][x] === false;
+            case actions.right:
+              return x < size - 1 && maze.verticalWalls[y][x + 1] === false;
+            case actions.down:
+              return y < size - 1 && maze.horizontalWalls[y + 1][x] === false;
+            case actions.left:
+              return x > 0 && maze.verticalWalls[y][x] === false;
+            default:
+              throw new TypeError("action must be up, right, down, or left");
+          }
+        };
+
+        const getLegalActions = (maze, position) => [
+          isActionLegal(maze, position, actions.up),
+          isActionLegal(maze, position, actions.right),
+          isActionLegal(maze, position, actions.down),
+          isActionLegal(maze, position, actions.left)
+        ];
+
+        const getObservation = (config, state) => ({
+          position: state.position,
+          goal: config.goal,
+          legalActions: getLegalActions(config.maze, state.position)
         });
-      };
 
-      const validateConfig = (config) => {
-        if (config === null || typeof config !== "object" || Array.isArray(config)) {
-          throw new TypeError("config must be an object");
-        }
+        const createInitialState = (config) => ({
+          position: config.start,
+          steps: 0,
+          terminated: false,
+          truncated: false
+        });
 
-        const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
-        if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
-          throw new TypeError("config.maze must be an object");
-        }
-        if (maze.size !== size) {
-          throw new RangeError(`config.maze.size must be ${size}`);
-        }
+        const move = (maze, position, action) => {
+          if (!isActionLegal(maze, position, action)) {
+            return position;
+          }
 
-        validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
-        validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
-        coordinatesOf(start);
-        coordinatesOf(goal);
+          const { x, y } = coordinatesOf(position);
+          switch (action) {
+            case actions.up:
+              return cellAt(x, y - 1);
+            case actions.right:
+              return cellAt(x + 1, y);
+            case actions.down:
+              return cellAt(x, y + 1);
+            case actions.left:
+              return cellAt(x - 1, y);
+          }
+        };
 
-        if (!Number.isInteger(maxSteps)) {
-          throw new TypeError("config.maxSteps must be an integer");
-        }
-        if (maxSteps <= 0) {
-          throw new RangeError("config.maxSteps must be greater than 0");
-        }
-        if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
-          throw new TypeError("config.stepReward must be a finite number");
-        }
-        if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
-          throw new TypeError("config.goalReward must be a finite number");
-        }
-      };
+        const step = (config, state, action) => {
+          if (state.terminated || state.truncated) {
+            throw new Error("cannot step an episode that has ended");
+          }
+
+          const position = move(config.maze, state.position, action);
+          const steps = state.steps + 1;
+          const terminated = position === config.goal;
+          const truncated = !terminated && steps >= config.maxSteps;
+          const nextState = { position, steps, terminated, truncated };
+
+          return {
+            state: nextState,
+            observation: getObservation(config, nextState),
+            reward: config.stepReward + (terminated ? config.goalReward : 0),
+            terminated,
+            truncated
+          };
+        };
+
+        const shortestPath = (maze, start, goal) => {
+          coordinatesOf(start);
+          coordinatesOf(goal);
+
+          const actionOrder = [
+            actions.up,
+            actions.right,
+            actions.down,
+            actions.left
+          ];
+          const legalNeighbors = (position) =>
+            actionOrder
+              .filter((action) => isActionLegal(maze, position, action))
+              .map((action) => move(maze, position, action));
+          const search = (frontier, previousCell) => {
+            if (frontier.length === 0 || previousCell.has(goal)) {
+              return previousCell;
+            }
+
+            const nextLayer = frontier.reduce(
+              (searchState, position) =>
+                legalNeighbors(position).reduce(
+                  (nextState, nextPosition) =>
+                    nextState.previousCell.has(nextPosition)
+                      ? nextState
+                      : {
+                          frontier: [...nextState.frontier, nextPosition],
+                          previousCell: new Map([
+                            ...nextState.previousCell,
+                            [nextPosition, position]
+                          ])
+                        },
+                  searchState
+                ),
+              { frontier: [], previousCell }
+            );
+
+            return search(nextLayer.frontier, nextLayer.previousCell);
+          };
+          const previousCell = search([start], new Map([[start, null]]));
+
+          if (!previousCell.has(goal)) {
+            return null;
+          }
+
+          const buildPath = (position) =>
+            position === null
+              ? []
+              : [...buildPath(previousCell.get(position)), position];
+
+          return buildPath(goal);
+        };
+
+        const createEvaluationCases = (
+          maze,
+          count = 100,
+          {
+            maxSteps = 512,
+            stepReward = -1,
+            goalReward = 100000,
+            random = Math.random
+          } = {}
+        ) => {
+          const cellCount = size * size;
+          if (!Number.isInteger(count)) {
+            throw new TypeError("count must be an integer");
+          }
+          if (count <= 0 || count > cellCount * (cellCount - 1)) {
+            throw new RangeError("count must be within the number of ordered cell pairs");
+          }
+          if (typeof random !== "function") {
+            throw new TypeError("random must be a function");
+          }
+          if (!Number.isInteger(maxSteps) || maxSteps <= 0) {
+            throw new RangeError("maxSteps must be a positive integer");
+          }
+          if (!Number.isFinite(stepReward) || !Number.isFinite(goalReward)) {
+            throw new TypeError("rewards must be finite numbers");
+          }
+
+          const selected = new Set();
+          const cases = [];
+          let attempts = 0;
+          while (cases.length < count) {
+            if (attempts >= count * 100) {
+              throw new RangeError("random source did not produce enough unique endpoint pairs");
+            }
+            attempts += 1;
+            const endpoints = endpointsFromRandomValues(
+              cellCount,
+              random(),
+              random()
+            );
+            const key = `${endpoints.start}:${endpoints.goal}`;
+            if (selected.has(key)) {
+              continue;
+            }
+            selected.add(key);
+
+            const bfsPath = shortestPath(maze, endpoints.start, endpoints.goal);
+            if (bfsPath === null) {
+              throw new Error("evaluation endpoints must be connected by a BFS path");
+            }
+            const bfsMoves = bfsPath.length - 1;
+            const reachesGoal = bfsMoves <= maxSteps;
+            cases.push({
+              maze,
+              ...endpoints,
+              maxSteps,
+              stepReward,
+              goalReward,
+              bfsPath,
+              bfsMoves,
+              bfsScore: stepReward * Math.min(bfsMoves, maxSteps) +
+                (reachesGoal ? goalReward : 0)
+            });
+          }
+          return cases;
+        };
+
+        const splitEvaluationCases = (
+          cases,
+          trainingFraction = 0.8,
+          random = Math.random
+        ) => {
+          if (!Array.isArray(cases) || cases.length < 2) {
+            throw new TypeError("cases must contain at least two items");
+          }
+          if (!Number.isFinite(trainingFraction) ||
+              trainingFraction <= 0 || trainingFraction >= 1) {
+            throw new RangeError("trainingFraction must be between 0 and 1");
+          }
+          const shuffled = shuffle(cases, random);
+          const trainingCount = Math.min(
+            shuffled.length - 1,
+            Math.max(1, Math.round(shuffled.length * trainingFraction))
+          );
+          return {
+            trainingCases: shuffled.slice(0, trainingCount),
+            testCases: shuffled.slice(trainingCount)
+          };
+        };
+
+        const validateWallGrid = (walls, rowCount, columnCount, name) => {
+          if (!Array.isArray(walls) || walls.length !== rowCount) {
+            throw new TypeError(`${name} must contain ${rowCount} rows`);
+          }
+
+          walls.forEach((row, rowIndex) => {
+            if (!Array.isArray(row) || row.length !== columnCount) {
+              throw new TypeError(
+                `${name}[${rowIndex}] must contain ${columnCount} walls`
+              );
+            }
+            if (row.some((wall) => typeof wall !== "boolean")) {
+              throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+            }
+          });
+        };
+
+        const validateConfig = (config) => {
+          if (config === null || typeof config !== "object" || Array.isArray(config)) {
+            throw new TypeError("config must be an object");
+          }
+
+          const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
+          if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
+            throw new TypeError("config.maze must be an object");
+          }
+          if (maze.size !== size) {
+            throw new RangeError(`config.maze.size must be ${size}`);
+          }
+
+          validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
+          validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
+          coordinatesOf(start);
+          coordinatesOf(goal);
+
+          if (!Number.isInteger(maxSteps)) {
+            throw new TypeError("config.maxSteps must be an integer");
+          }
+          if (maxSteps <= 0) {
+            throw new RangeError("config.maxSteps must be greater than 0");
+          }
+          if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
+            throw new TypeError("config.stepReward must be a finite number");
+          }
+          if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
+            throw new TypeError("config.goalReward must be a finite number");
+          }
+        };
+
+        return {
+          coordinatesOf,
+          cellAt,
+          isActionLegal,
+          getLegalActions,
+          getObservation,
+          createInitialState,
+          move,
+          step,
+          shortestPath,
+          createEvaluationCases,
+          splitEvaluationCases,
+          validateConfig
+        };
+      })();
 
       return {
-        coordinatesOf,
-        cellAt,
-        isActionLegal,
-        getLegalActions,
-        getObservation,
-        createInitialState,
-        move,
-        step,
-        shortestPath,
-        createEvaluationCases,
-        splitEvaluationCases,
-        validateConfig
+        size,
+        maxSteps,
+        actions,
+        endpointsFromRandomValues,
+        shuffle,
+        generateMaze,
+        drawMaze,
+        drawPath,
+        createEvaluationCases: environment.createEvaluationCases,
+        splitEvaluationCases: environment.splitEvaluationCases,
+        environment
       };
-    })();
-
-    return {
-      size,
-      maxSteps,
-      actions,
-      endpointsFromRandomValues,
-      shuffle,
-      generateMaze,
-      drawMaze,
-      drawPath,
-      createEvaluationCases: environment.createEvaluationCases,
-      splitEvaluationCases: environment.splitEvaluationCases,
-      environment
-    };
     })();
 
     const aiCode = ((mazeCode, tf) => {
