@@ -25,7 +25,6 @@
     }
 
     #path-status,
-    #evaluation-status,
     #legend {
       font-family: sans-serif;
       margin: 0.25rem;
@@ -36,12 +35,34 @@
   <canvas id="maze" width="600" height="600" aria-label="A 30 by 30 maze"></canvas>
   <p id="legend">Blue: shortest route. Green: start. Red: goal.</p>
   <p id="path-status" role="status">The shortest route will be shown when the page loads.</p>
-  <p id="evaluation-status" role="status">Evaluation cases will be generated when the page loads.</p>
   <p id="test-status" role="status">Tests will run when the page loads.</p>
 
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
   <script>
     const canvas = document.querySelector("#maze");
+
+    // Fisher-Yates shuffle
+    const shuffle = (items, random = Math.random) => {
+      if (!Array.isArray(items)) {
+        throw new TypeError("items must be an array");
+      }
+      if (typeof random !== "function") {
+        throw new TypeError("random must be a function");
+      }
+
+      const shuffled = [...items];
+      for (let index = shuffled.length - 1; index > 0; index -= 1) {
+        const sample = random();
+        if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+          throw new RangeError("random must return a value between 0 and 1");
+        }
+        const swapIndex = Math.floor(sample * (index + 1));
+        [shuffled[index], shuffled[swapIndex]] =
+          [shuffled[swapIndex], shuffled[index]];
+      }
+      return shuffled;
+    };
+
     const mazeCode = (() => {
       const size = 30;
       const maxSteps = 2 * size * size;
@@ -51,27 +72,6 @@
         down: 2,
         left: 3
       });
-
-      const shuffle = (items, random = Math.random) => {
-        if (!Array.isArray(items)) {
-          throw new TypeError("items must be an array");
-        }
-        if (typeof random !== "function") {
-          throw new TypeError("random must be a function");
-        }
-
-        const shuffled = [...items];
-        for (let index = shuffled.length - 1; index > 0; index -= 1) {
-          const sample = random();
-          if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
-            throw new RangeError("random must return a value between 0 and 1");
-          }
-          const swapIndex = Math.floor(sample * (index + 1));
-          [shuffled[index], shuffled[swapIndex]] =
-            [shuffled[swapIndex], shuffled[index]];
-        }
-        return shuffled;
-      };
 
       const endpointsFromRandomValues = (cellCount, startRoll, goalRoll) => {
         if (!Number.isInteger(cellCount)) {
@@ -415,94 +415,6 @@
 
         // TODO The following functions probably belong in some module for connecting the maze with the AI.
 
-        const createEvaluationCases = (
-          maze,
-          count = 100,
-          maxSteps = 512,
-          stepReward = -1,
-          goalReward = 100000,
-          random = Math.random
-        ) => {
-          const cellCount = size * size;
-          if (!Number.isInteger(count)) {
-            throw new TypeError("count must be an integer");
-          }
-          if (count <= 0 || count > cellCount * (cellCount - 1)) {
-            throw new RangeError("count must be within the number of ordered cell pairs");
-          }
-          if (typeof random !== "function") {
-            throw new TypeError("random must be a function");
-          }
-          if (!Number.isInteger(maxSteps) || maxSteps <= 0) {
-            throw new RangeError("maxSteps must be a positive integer");
-          }
-          if (!Number.isFinite(stepReward) || !Number.isFinite(goalReward)) {
-            throw new TypeError("rewards must be finite numbers");
-          }
-
-          const selected = new Set();
-          const cases = [];
-          let attempts = 0;
-          while (cases.length < count) {
-            if (attempts >= count * 100) {
-              throw new RangeError("random source did not produce enough unique endpoint pairs");
-            }
-            attempts += 1;
-            const endpoints = endpointsFromRandomValues(
-              cellCount,
-              random(),
-              random()
-            );
-            const key = `${endpoints.start}:${endpoints.goal}`;
-            if (selected.has(key)) {
-              continue;
-            }
-            selected.add(key);
-
-            const bfsPath = shortestPath(maze, endpoints.start, endpoints.goal);
-            if (bfsPath === null) {
-              throw new Error("evaluation endpoints must be connected by a BFS path");
-            }
-            const bfsMoves = bfsPath.length - 1;
-            const reachesGoal = bfsMoves <= maxSteps;
-            cases.push({
-              maze,
-              ...endpoints,
-              maxSteps,
-              stepReward,
-              goalReward,
-              bfsPath,
-              bfsMoves,
-              bfsScore: stepReward * Math.min(bfsMoves, maxSteps) +
-                (reachesGoal ? goalReward : 0)
-            });
-          }
-          return cases;
-        };
-
-        const splitEvaluationCases = (
-          cases,
-          trainingFraction = 0.8,
-          random = Math.random
-        ) => {
-          if (!Array.isArray(cases) || cases.length < 2) {
-            throw new TypeError("cases must contain at least two items");
-          }
-          if (!Number.isFinite(trainingFraction) ||
-              trainingFraction <= 0 || trainingFraction >= 1) {
-            throw new RangeError("trainingFraction must be between 0 and 1");
-          }
-          const shuffled = shuffle(cases, random);
-          const trainingCount = Math.min(
-            shuffled.length - 1,
-            Math.max(1, Math.round(shuffled.length * trainingFraction))
-          );
-          return {
-            trainingCases: shuffled.slice(0, trainingCount),
-            testCases: shuffled.slice(trainingCount)
-          };
-        };
-
         const getObservation = (config, state) => ({
           position: state.position,
           goal: config.goal,
@@ -553,13 +465,11 @@
           cellAt,
           isActionLegal,
           getLegalActions,
-          getObservation,
-          createInitialState,
           move,
           step,
           shortestPath,
-          createEvaluationCases,
-          splitEvaluationCases,
+          getObservation,
+          createInitialState,
           validateConfig
         };
       })();
@@ -569,7 +479,6 @@
         maxSteps,
         actions,
         endpointsFromRandomValues,
-        shuffle,
         generateMaze,
         drawMaze,
         drawPath,
@@ -578,7 +487,7 @@
     })();
 
     const aiCode = ((mazeCode, tf) => {
-      const { size, actions, environment, shuffle } = mazeCode;
+      const { size, actions, environment } = mazeCode;
       const actionCount = Object.keys(actions).length;
       const observationInputSize = size * size * 2 + actionCount;
       const validateObservation = (observation) => {
@@ -1237,7 +1146,6 @@
           epochs = 1,
           minibatchSize = rolloutLength,
           random = Math.random,
-          evaluationSets,
           checkpointInterval = 10,
           onProgress = () => {},
           onCheckpoint = () => {},
@@ -1262,17 +1170,6 @@
         if (typeof onCheckpoint !== "function") {
           throw new TypeError("onCheckpoint must be a function");
         }
-        if (
-          evaluationSets !== undefined &&
-          (
-            !Array.isArray(evaluationSets.trainingCases) ||
-            evaluationSets.trainingCases.length === 0 ||
-            !Array.isArray(evaluationSets.testCases) ||
-            evaluationSets.testCases.length === 0
-          )
-        ) {
-          throw new TypeError("evaluationSets must contain trainingCases and testCases");
-        }
         if (typeof yieldControl !== "function") {
           throw new TypeError("yieldControl must be a function");
         }
@@ -1280,15 +1177,6 @@
         const progress = [];
         for (let update = 1; update <= updates; update += 1) {
           let trainingConfig = config;
-          if (evaluationSets) {
-            const sample = random();
-            if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
-              throw new RangeError("random must return a value between 0 and 1");
-            }
-            trainingConfig = evaluationSets.trainingCases[
-              Math.floor(sample * evaluationSets.trainingCases.length)
-            ];
-          }
           const minibatchMetrics = trainOneUpdate(
             trainingConfig,
             actor,
@@ -1338,8 +1226,6 @@
         actions,
         endpointsFromRandomValues,
         generateMaze,
-        createEvaluationCases,
-        splitEvaluationCases,
         environment
       } = mazeCode;
       const {
@@ -2620,62 +2506,7 @@
           "shortestPath should reject a non-integer goal cell"
         );
 
-        const evaluationMaze = generateMaze(size);
-        const endpointRolls = [0, 0, 0.01, 0, 0.02, 0];
-        let endpointRollIndex = 0;
-        const evaluationCases = createEvaluationCases(
-          evaluationMaze,
-          3,
-          {
-            random: () => endpointRolls[endpointRollIndex++]
-          }
-        );
-        assertTest(
-          evaluationCases.length === 3 &&
-            evaluationCases.every(({ maze }) => maze === evaluationMaze) &&
-            new Set(
-              evaluationCases.map(({ start, goal }) => `${start}:${goal}`)
-            ).size === 3 &&
-            evaluationCases.every(
-              ({
-                maxSteps,
-                stepReward,
-                goalReward,
-                bfsPath,
-                bfsMoves,
-                bfsScore
-              }) =>
-                maxSteps === 512 &&
-                stepReward === -1 &&
-                goalReward === 100000 &&
-                bfsMoves === bfsPath.length - 1 &&
-                bfsScore === -Math.min(bfsMoves, maxSteps) +
-                  (bfsMoves <= maxSteps ? goalReward : 0)
-            ),
-          "createEvaluationCases should create unique fixed-reward cases with BFS scores"
-        );
-        const evaluationSplit = splitEvaluationCases(
-          evaluationCases,
-          2 / 3,
-          () => 0.5
-        );
-        assertTest(
-          evaluationSplit.trainingCases.length === 2 &&
-            evaluationSplit.testCases.length === 1 &&
-            new Set([
-              ...evaluationSplit.trainingCases,
-              ...evaluationSplit.testCases
-            ]).size === evaluationCases.length &&
-            evaluationCases.every((item) =>
-              [
-                ...evaluationSplit.trainingCases,
-                ...evaluationSplit.testCases
-              ].includes(item)
-            ),
-          "splitEvaluationCases should make disjoint training and test sets"
-        );
-
-        return "Shortest path and evaluation case tests passed.";
+        return "Shortest path tests passed.";
       })();
 
       const moveTestResult = (() => {
@@ -2760,14 +2591,6 @@
     });
 
     const maze = mazeCode.generateMaze(mazeCode.size);
-    const evaluationCases = mazeCode.splitEvaluationCases(
-      mazeCode.createEvaluationCases(maze)
-    );
-    const longestEvaluationPath = Math.max(
-      ...evaluationCases.trainingCases
-        .concat(evaluationCases.testCases)
-        .map(({ bfsMoves }) => bfsMoves)
-    );
     const { start, goal } = mazeCode.endpointsFromRandomValues(
       mazeCode.size * mazeCode.size,
       Math.random(),
@@ -2783,11 +2606,6 @@
     mazeCode.drawPath(context, maze, canvas.width, path);
     document.querySelector("#path-status").textContent =
       `Shortest path: ${path.length - 1} moves (start cell ${start}, goal cell ${goal}).`;
-    document.querySelector("#evaluation-status").textContent =
-      `Evaluation: ${evaluationCases.trainingCases.length} training and ` +
-      `${evaluationCases.testCases.length} test pairs on this maze; ` +
-      `maxSteps 512, step reward -1, goal reward 100,000; ` +
-      `longest BFS path ${longestEvaluationPath} moves.`;
   </script>
 </body>
 </html>
