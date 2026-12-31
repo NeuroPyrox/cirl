@@ -1146,9 +1146,7 @@
           epochs = 1,
           minibatchSize = rolloutLength,
           random = Math.random,
-          checkpointInterval = 10,
           onProgress = () => {},
-          onCheckpoint = () => {},
           yieldControl = () => tf.nextFrame()
         } = {}
       ) => {
@@ -1160,15 +1158,6 @@
         }
         if (typeof onProgress !== "function") {
           throw new TypeError("onProgress must be a function");
-        }
-        if (!Number.isInteger(checkpointInterval)) {
-          throw new TypeError("checkpointInterval must be an integer");
-        }
-        if (checkpointInterval <= 0) {
-          throw new RangeError("checkpointInterval must be positive");
-        }
-        if (typeof onCheckpoint !== "function") {
-          throw new TypeError("onCheckpoint must be a function");
         }
         if (typeof yieldControl !== "function") {
           throw new TypeError("yieldControl must be a function");
@@ -1185,17 +1174,6 @@
             { epochs, minibatchSize, random }
           );
           const report = { update, updateCount: updates, minibatchMetrics };
-          if (evaluationSets &&
-              (update % checkpointInterval === 0 || update === updates)) {
-            const checkpoint = {
-              update,
-              updateCount: updates,
-              training: evaluateCases(evaluationSets.trainingCases, actor),
-              test: evaluateCases(evaluationSets.testCases, actor)
-            };
-            report.evaluation = checkpoint;
-            onCheckpoint(checkpoint);
-          }
           progress.push(report);
           onProgress(report);
           await yieldControl();
@@ -1239,6 +1217,7 @@
         collectRollout,
         trainOneUpdate,
         train,
+        evaluateCases,
         normalizeAdvantages
       } = aiCode;
       const maze = generateMaze(size);
@@ -1674,7 +1653,6 @@
         );
 
         const progressReports = [];
-        const checkpointReports = [];
         const trainingEvents = [];
         let trainingUpdates = 0;
         let yieldCalls = 0;
@@ -1695,24 +1673,10 @@
           {
             updates: 2,
             rolloutLength: 3,
-            checkpointInterval: 1,
-            evaluationSets: {
-              trainingCases: [{
-                ...config,
-                bfsMoves: 1,
-                bfsScore: config.stepReward + config.goalReward
-              }],
-              testCases: [{
-                ...config,
-                bfsMoves: 1,
-                bfsScore: config.stepReward + config.goalReward
-              }]
-            },
             onProgress: (report) => {
               progressReports.push(report);
               trainingEvents.push(`progress${report.update}`);
             },
-            onCheckpoint: (report) => checkpointReports.push(report),
             yieldControl: async () => {
               yieldCalls += 1;
               trainingEvents.push(`yield${yieldCalls}`);
@@ -1724,25 +1688,30 @@
             trainingProgress.length === 2 &&
             progressReports.length === 2 &&
             yieldCalls === 2 &&
-            checkpointReports.length === 2 &&
             progressReports.every(
-              ({ update, updateCount, minibatchMetrics, evaluation }) =>
+              ({ updateCount, minibatchMetrics }) =>
                 updateCount === 2 &&
                 minibatchMetrics.length === 1 &&
-                Number.isFinite(minibatchMetrics[0].loss) &&
-                evaluation?.update === update &&
-                evaluation.training.successRate === 1 &&
-                evaluation.test.successRate === 1 &&
-                evaluation.training.meanScore ===
-                  config.stepReward + config.goalReward &&
-                evaluation.test.meanScore ===
-                  config.stepReward + config.goalReward &&
-                evaluation.training.meanMoves === 1 &&
-                evaluation.test.meanMoves === 1
+                Number.isFinite(minibatchMetrics[0].loss)
             ) &&
             trainingEvents.join(",") ===
               "progress1,yield1,progress2,yield2",
-          "train should checkpoint both evaluation sets and yield between updates"
+          "train should report each update and yield between updates"
+        );
+
+        const evaluation = evaluateCases(
+          [{
+            ...config,
+            bfsMoves: 1,
+            bfsScore: config.stepReward + config.goalReward
+          }],
+          testActor
+        );
+        assertTest(
+          evaluation.successRate === 1 &&
+            evaluation.meanScore === config.stepReward + config.goalReward &&
+            evaluation.meanMoves === 1,
+          "evaluateCases should score an actor against BFS reference cases"
         );
 
         return "Rollout, minibatch, and training-loop tests passed.";
