@@ -323,26 +323,6 @@
           }
         };
 
-        const step = (config, state, action) => {
-          if (state.terminated || state.truncated) {
-            throw new Error("cannot step an episode that has ended");
-          }
-
-          const position = move(config.maze, state.position, action);
-          const steps = state.steps + 1;
-          const terminated = position === config.goal;
-          const truncated = !terminated && steps >= config.maxSteps;
-          const nextState = { position, steps, terminated, truncated };
-
-          return {
-            state: nextState,
-            observation: getObservation(config, nextState),
-            reward: config.stepReward + (terminated ? config.goalReward : 0),
-            terminated,
-            truncated
-          };
-        };
-
         const shortestPath = (maze, start, goal) => {
           coordinatesOf(start);
           coordinatesOf(goal);
@@ -396,81 +376,13 @@
           return buildPath(goal);
         };
 
-        const validateWallGrid = (walls, rowCount, columnCount, name) => {
-          if (!Array.isArray(walls) || walls.length !== rowCount) {
-            throw new TypeError(`${name} must contain ${rowCount} rows`);
-          }
-
-          walls.forEach((row, rowIndex) => {
-            if (!Array.isArray(row) || row.length !== columnCount) {
-              throw new TypeError(
-                `${name}[${rowIndex}] must contain ${columnCount} walls`
-              );
-            }
-            if (row.some((wall) => typeof wall !== "boolean")) {
-              throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
-            }
-          });
-        };
-
-        // TODO The following functions probably belong in some module for connecting the maze with the AI.
-
-        const getObservation = (config, state) => ({
-          position: state.position,
-          goal: config.goal,
-          legalActions: getLegalActions(config.maze, state.position)
-        });
-
-        const createInitialState = (config) => ({
-          position: config.start,
-          steps: 0,
-          terminated: false,
-          truncated: false
-        });
-
-        const validateConfig = (config) => {
-          if (config === null || typeof config !== "object" || Array.isArray(config)) {
-            throw new TypeError("config must be an object");
-          }
-
-          const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
-          if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
-            throw new TypeError("config.maze must be an object");
-          }
-          if (maze.size !== size) {
-            throw new RangeError(`config.maze.size must be ${size}`);
-          }
-
-          validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
-          validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
-          coordinatesOf(start);
-          coordinatesOf(goal);
-
-          if (!Number.isInteger(maxSteps)) {
-            throw new TypeError("config.maxSteps must be an integer");
-          }
-          if (maxSteps <= 0) {
-            throw new RangeError("config.maxSteps must be greater than 0");
-          }
-          if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
-            throw new TypeError("config.stepReward must be a finite number");
-          }
-          if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
-            throw new TypeError("config.goalReward must be a finite number");
-          }
-        };
-
         return {
           coordinatesOf,
           cellAt,
           isActionLegal,
           getLegalActions,
           move,
-          step,
           shortestPath,
-          getObservation,
-          createInitialState,
-          validateConfig
         };
       })();
 
@@ -486,8 +398,103 @@
       };
     })();
 
-    const aiCode = ((mazeCode, tf) => {
+    const mazeAiGlue = ((mazeCode) => {
+      const { size, environment } = mazeCode;
+      const { coordinatesOf, move, getLegalActions } = environment;
+      const validateWallGrid = (walls, rowCount, columnCount, name) => {
+        if (!Array.isArray(walls) || walls.length !== rowCount) {
+          throw new TypeError(`${name} must contain ${rowCount} rows`);
+        }
+
+        walls.forEach((row, rowIndex) => {
+          if (!Array.isArray(row) || row.length !== columnCount) {
+            throw new TypeError(
+              `${name}[${rowIndex}] must contain ${columnCount} walls`
+            );
+          }
+          if (row.some((wall) => typeof wall !== "boolean")) {
+            throw new TypeError(`${name}[${rowIndex}] must contain boolean values`);
+          }
+        });
+      };
+
+      const validateConfig = (config) => {
+        if (config === null || typeof config !== "object" || Array.isArray(config)) {
+          throw new TypeError("config must be an object");
+        }
+
+        const { maze, start, goal, maxSteps, stepReward, goalReward } = config;
+        if (maze === null || typeof maze !== "object" || Array.isArray(maze)) {
+          throw new TypeError("config.maze must be an object");
+        }
+        if (maze.size !== size) {
+          throw new RangeError(`config.maze.size must be ${size}`);
+        }
+
+        validateWallGrid(maze.horizontalWalls, size + 1, size, "horizontalWalls");
+        validateWallGrid(maze.verticalWalls, size, size + 1, "verticalWalls");
+        coordinatesOf(start);
+        coordinatesOf(goal);
+
+        if (!Number.isInteger(maxSteps)) {
+          throw new TypeError("config.maxSteps must be an integer");
+        }
+        if (maxSteps <= 0) {
+          throw new RangeError("config.maxSteps must be greater than 0");
+        }
+        if (typeof stepReward !== "number" || !Number.isFinite(stepReward)) {
+          throw new TypeError("config.stepReward must be a finite number");
+        }
+        if (typeof goalReward !== "number" || !Number.isFinite(goalReward)) {
+          throw new TypeError("config.goalReward must be a finite number");
+        }
+      };
+
+      const createInitialState = (config) => ({
+        position: config.start,
+        steps: 0,
+        terminated: false,
+        truncated: false
+      });
+      
+      const step = (config, state, action) => {
+        if (state.terminated || state.truncated) {
+          throw new Error("cannot step an episode that has ended");
+        }
+
+        const position = move(config.maze, state.position, action);
+        const steps = state.steps + 1;
+        const terminated = position === config.goal;
+        const truncated = !terminated && steps >= config.maxSteps;
+        const nextState = { position, steps, terminated, truncated };
+
+        return {
+          state: nextState,
+          observation: getObservation(config, nextState),
+          reward: config.stepReward + (terminated ? config.goalReward : 0),
+          terminated,
+          truncated
+        };
+      };
+
+      const getObservation = (config, state) => ({
+        position: state.position,
+        goal: config.goal,
+        legalActions: getLegalActions(config.maze, state.position)
+      });
+
+      return {
+        validateConfig,
+        createInitialState,
+        step,
+        getObservation
+      };
+    })(mazeCode);
+
+    const aiCode = ((mazeCode, mazeAiGlue, tf) => {
       const { size, actions, environment } = mazeCode;
+      const { validateConfig, createInitialState, step, getObservation } =
+        mazeAiGlue;
       const actionCount = Object.keys(actions).length;
       const observationInputSize = size * size * 2 + actionCount;
       const validateObservation = (observation) => {
@@ -695,6 +702,7 @@
         };
       };
 
+      // Creates a stateful optimizer that holds first and second moments
       const createPpoTrainer = (
         model,
         tf,
@@ -954,7 +962,7 @@
         rolloutLength,
         { gamma = 0.99, lambda = 0.95 } = {}
       ) => {
-        environment.validateConfig(config);
+        validateConfig(config);
 
         if (typeof actor !== "function") {
           throw new TypeError("actor must be a function");
@@ -974,7 +982,7 @@
 
         const { transitions } = Array.from({ length: rolloutLength }).reduce(
           (rollout, _) => {
-            const currentObservation = environment.getObservation(
+            const currentObservation = getObservation(
               config,
               rollout.state
             );
@@ -1008,7 +1016,7 @@
               throw new TypeError("actor valueEstimate must be a finite number");
             }
 
-            const result = environment.step(config, rollout.state, action);
+            const result = step(config, rollout.state, action);
             const transition = {
               observation,
               action,
@@ -1022,13 +1030,13 @@
 
             return {
               state: result.terminated || result.truncated
-                ? environment.createInitialState(config)
+                ? createInitialState(config)
                 : result.state,
               transitions: [...rollout.transitions, transition]
             };
           },
           {
-            state: environment.createInitialState(config),
+            state: createInitialState(config),
             transitions: []
           }
         );
@@ -1112,9 +1120,8 @@
         }
 
         for (let update = 1; update <= updates; update += 1) {
-          let trainingConfig = config;
           const minibatchMetrics = trainOneUpdate(
-            trainingConfig,
+            config,
             actor,
             trainer,
             rolloutLength,
@@ -1139,9 +1146,9 @@
         train,
         normalizeAdvantages
       };
-    })(mazeCode, tf);
+    })(mazeCode, mazeAiGlue, tf);
 
-    const test = async (mazeCode, aiCode) => {
+    const test = async (mazeCode, mazeAiGlue, aiCode) => {
       const {
         size,
         maxSteps,
@@ -1169,13 +1176,15 @@
         cellAt,
         isActionLegal,
         getLegalActions,
+        move,
+        shortestPath
+      } = environment;
+      const {
         getObservation,
         createInitialState,
-        move,
         step,
-        shortestPath,
         validateConfig
-      } = environment;
+      } = mazeAiGlue;
       const assertTest = (condition, message) => {
         if (!condition) {
           throw new Error(message);
@@ -2479,7 +2488,7 @@
     window.addEventListener("load", async () => {
       const status = document.querySelector("#test-status");
       try {
-        status.textContent = await test(mazeCode, aiCode);
+        status.textContent = await test(mazeCode, mazeAiGlue, aiCode);
       } catch (error) {
         status.textContent = `Page tests failed: ${error.message}`;
         throw error;
