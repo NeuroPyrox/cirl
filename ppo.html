@@ -1084,58 +1084,6 @@
         });
       };
 
-      const evaluateCases = (cases, actor) => {
-        if (!Array.isArray(cases) || cases.length === 0) {
-          throw new TypeError("cases must contain at least one item");
-        }
-        if (typeof actor !== "function") {
-          throw new TypeError("actor must be a function");
-        }
-
-        const results = cases.map((config, index) => {
-          environment.validateConfig(config);
-          let state = environment.createInitialState(config);
-          let score = 0;
-          let moves = 0;
-          while (!state.terminated && !state.truncated) {
-            const observation = environment.getObservation(config, state);
-            const decision = actor(observation);
-            if (
-              decision === null ||
-              typeof decision !== "object" ||
-              !Number.isInteger(decision.action)
-            ) {
-              throw new TypeError(`actor must return a valid decision for case ${index}`);
-            }
-            const result = environment.step(config, state, decision.action);
-            score += result.reward;
-            moves += 1;
-            state = result.state;
-          }
-          return {
-            score,
-            success: state.terminated,
-            moves,
-            bfsScore: config.bfsScore,
-            bfsMoves: config.bfsMoves
-          };
-        });
-
-        return {
-          caseCount: results.length,
-          meanScore: results.reduce((sum, { score }) => sum + score, 0) /
-            results.length,
-          successRate: results.filter(({ success }) => success).length /
-            results.length,
-          meanMoves: results.reduce((sum, { moves }) => sum + moves, 0) /
-            results.length,
-          meanBfsScore: results.reduce((sum, { bfsScore }) => sum + bfsScore, 0) /
-            results.length,
-          meanBfsMoves: results.reduce((sum, { bfsMoves }) => sum + bfsMoves, 0) /
-            results.length
-        };
-      };
-
       const train = async (
         config,
         actor,
@@ -1188,7 +1136,6 @@
         createPpoTrainer,
         collectRollout,
         trainOneUpdate,
-        evaluateCases,
         train,
         normalizeAdvantages
       };
@@ -1214,7 +1161,6 @@
         collectRollout,
         trainOneUpdate,
         train,
-        evaluateCases,
         normalizeAdvantages
       } = aiCode;
       const maze = generateMaze(size);
@@ -1693,21 +1639,6 @@
             trainingEvents.join(",") ===
               "progress1,yield1,progress2,yield2",
           "train should report each update and yield between updates"
-        );
-
-        const evaluation = evaluateCases(
-          [{
-            ...config,
-            bfsMoves: 1,
-            bfsScore: config.stepReward + config.goalReward
-          }],
-          testActor
-        );
-        assertTest(
-          evaluation.successRate === 1 &&
-            evaluation.meanScore === config.stepReward + config.goalReward &&
-            evaluation.meanMoves === 1,
-          "evaluateCases should score an actor against BFS reference cases"
         );
 
         return "Rollout, minibatch, and training-loop tests passed.";
