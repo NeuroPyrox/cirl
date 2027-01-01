@@ -1163,7 +1163,6 @@
           throw new TypeError("yieldControl must be a function");
         }
 
-        const progress = [];
         for (let update = 1; update <= updates; update += 1) {
           let trainingConfig = config;
           const minibatchMetrics = trainOneUpdate(
@@ -1174,11 +1173,9 @@
             { epochs, minibatchSize, random }
           );
           const report = { update, updateCount: updates, minibatchMetrics };
-          progress.push(report);
           onProgress(report);
           await yieldControl();
         }
-        return progress;
       };
 
       return {
@@ -1656,7 +1653,7 @@
         const trainingEvents = [];
         let trainingUpdates = 0;
         let yieldCalls = 0;
-        const trainingProgress = await train(
+        await train(
           config,
           testActor,
           {
@@ -1685,7 +1682,6 @@
         );
         assertTest(
           trainingUpdates === 2 &&
-            trainingProgress.length === 2 &&
             progressReports.length === 2 &&
             yieldCalls === 2 &&
             progressReports.every(
