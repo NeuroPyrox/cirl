@@ -418,6 +418,7 @@
         });
       };
 
+      // TODO make [config] a global variable
       const validateConfig = (config) => {
         if (config === null || typeof config !== "object" || Array.isArray(config)) {
           throw new TypeError("config must be an object");
@@ -477,6 +478,7 @@
         };
       };
 
+      // TODO include tf input in here
       const getObservation = (config, state) => ({
         position: state.position,
         goal: config.goal,
@@ -625,6 +627,7 @@
         return prediction;
       };
 
+      // TODO rename
       const transformPrediction = (prediction, legalActions, random) => {
         if (typeof random !== "function") {
           throw new TypeError("random must be a function");
@@ -702,7 +705,70 @@
         };
       };
 
+      const calculateLoss = (
+        model,
+        tf,
+        { clipRatio, valueCoefficient, entropyCoefficient },
+        observationBatch,
+        actionBatch,
+        oldLogProbabilityBatch,
+        advantageBatch,
+        targetReturnBatch
+      ) => {
+        const legalActionsOffset = size * size * 2;
+        const [policyLogits, valueOutput] = model.apply(
+          observationBatch,
+          { training: true }
+        );
+        const batchSize = observationBatch.shape[0];
+        const legalActionMask = observationBatch
+          .slice([0, legalActionsOffset], [batchSize, actionCount])
+          .greater(0.5);
+        const maskedLogits = tf.where(
+          legalActionMask,
+          policyLogits,
+          tf.fill([batchSize, actionCount], -1e9)
+        );
+        const logProbabilities = tf.logSoftmax(maskedLogits);
+        const actionOneHot = tf.oneHot(actionBatch, actionCount);
+        const newLogProbabilities = tf.sum(
+          tf.mul(logProbabilities, actionOneHot),
+          1
+        );
+        const probabilityRatios = tf.exp(
+          tf.sub(newLogProbabilities, oldLogProbabilityBatch)
+        );
+        const clippedRatios = tf.clipByValue(
+          probabilityRatios,
+          1 - clipRatio,
+          1 + clipRatio
+        );
+        const unclippedObjective = tf.mul(probabilityRatios, advantageBatch);
+        const clippedObjective = tf.mul(clippedRatios, advantageBatch);
+        const policyLoss = tf.neg(
+          tf.mean(tf.minimum(unclippedObjective, clippedObjective))
+        );
+        const predictedValues = tf.squeeze(valueOutput, [1]);
+        const valueLoss = tf.mean(
+          tf.square(tf.sub(predictedValues, targetReturnBatch))
+        );
+        const probabilities = tf.exp(logProbabilities);
+        const entropy = tf.neg(
+          tf.mean(
+            tf.sum(tf.mul(probabilities, logProbabilities), 1)
+          )
+        );
+        const loss = tf.addN([
+          policyLoss,
+          tf.mul(valueLoss, valueCoefficient),
+          tf.mul(entropy, -entropyCoefficient)
+        ]);
+
+        return { loss, policyLoss, valueLoss, entropy };
+      };
+
       // Creates a stateful optimizer that holds first and second moments
+      // Mutates [model]
       const createPpoTrainer = (
         model,
         tf,
@@ -736,64 +802,7 @@
 
         const optimizer = tf.train.adam(learningRate);
         const trainableVariables = model.trainableWeights.map(({ val }) => val);
-        const legalActionsOffset = size * size * 2;
-        const calculateLoss = (
-          observationBatch,
-          actionBatch,
-          oldLogProbabilityBatch,
-          advantageBatch,
-          targetReturnBatch
-        ) => {
-          const [policyLogits, valueOutput] = model.apply(
-            observationBatch,
-            { training: true }
-          );
-          const batchSize = observationBatch.shape[0];
-          const legalActionMask = observationBatch
-            .slice([0, legalActionsOffset], [batchSize, actionCount])
-            .greater(0.5);
-          const maskedLogits = tf.where(
-            legalActionMask,
-            policyLogits,
-            tf.fill([batchSize, actionCount], -1e9)
-          );
-          const logProbabilities = tf.logSoftmax(maskedLogits);
-          const actionOneHot = tf.oneHot(actionBatch, actionCount);
-          const newLogProbabilities = tf.sum(
-            tf.mul(logProbabilities, actionOneHot),
-            1
-          );
-          const probabilityRatios = tf.exp(
-            tf.sub(newLogProbabilities, oldLogProbabilityBatch)
-          );
-          const clippedRatios = tf.clipByValue(
-            probabilityRatios,
-            1 - clipRatio,
-            1 + clipRatio
-          );
-          const unclippedObjective = tf.mul(probabilityRatios, advantageBatch);
-          const clippedObjective = tf.mul(clippedRatios, advantageBatch);
-          const policyLoss = tf.neg(
-            tf.mean(tf.minimum(unclippedObjective, clippedObjective))
-          );
-          const predictedValues = tf.squeeze(valueOutput, [1]);
-          const valueLoss = tf.mean(
-            tf.square(tf.sub(predictedValues, targetReturnBatch))
-          );
-          const probabilities = tf.exp(logProbabilities);
-          const entropy = tf.neg(
-            tf.mean(
-              tf.sum(tf.mul(probabilities, logProbabilities), 1)
-            )
-          );
-          const loss = tf.addN([
-            policyLoss,
-            tf.mul(valueLoss, valueCoefficient),
-            tf.mul(entropy, -entropyCoefficient)
-          ]);
-
-          return { loss, policyLoss, valueLoss, entropy };
-        };
+        const lossConfig = { clipRatio, valueCoefficient, entropyCoefficient };
 
         const update = (batch) => {
           if (!Array.isArray(batch) || batch.length === 0) {
@@ -856,6 +865,9 @@
               batch.map(({ targetReturn }) => targetReturn)
             );
             const metrics = calculateLoss(
+              model,
+              tf,
+              lossConfig,
               observationBatch,
               actionBatch,
               oldLogProbabilityBatch,
@@ -870,6 +882,9 @@
             };
             optimizer.minimize(
               () => calculateLoss(
+                model,
+                tf,
+                lossConfig,
                 observationBatch,
                 actionBatch,
                 oldLogProbabilityBatch,
@@ -903,6 +918,32 @@
           return { ...transition, nextValueEstimate };
         });
 
+      const normalizeAdvantages = (transitions) => {
+        if (!Array.isArray(transitions) || transitions.length === 0) {
+          throw new TypeError("transitions must contain at least one item");
+        }
+
+        const advantages = transitions.map((transition, index) => {
+          const advantage = transition?.advantage;
+          if (!Number.isFinite(advantage)) {
+            throw new TypeError(`transitions[${index}].advantage must be finite`);
+          }
+          return advantage;
+        });
+        const mean = advantages.reduce((sum, advantage) => sum + advantage, 0) /
+          advantages.length;
+        const variance = advantages.reduce(
+          (sum, advantage) => sum + (advantage - mean) ** 2,
+          0
+        ) / advantages.length;
+        const standardDeviation = Math.sqrt(variance) || 1;
+
+        return transitions.map((transition, index) => ({
+          ...transition,
+          advantage: (advantages[index] - mean) / standardDeviation
+        }));
+      };
+
       const calculateAdvantagesAndReturns = (transitions, gamma, lambda) =>
         normalizeAdvantages(
           transitions.reduceRight(
@@ -929,32 +970,6 @@
             { nextAdvantage: 0, transitions: [] }
           ).transitions
         );
-
-      const normalizeAdvantages = (transitions) => {
-        if (!Array.isArray(transitions) || transitions.length === 0) {
-          throw new TypeError("transitions must contain at least one item");
-        }
-
-        const advantages = transitions.map((transition, index) => {
-          const advantage = transition?.advantage;
-          if (!Number.isFinite(advantage)) {
-            throw new TypeError(`transitions[${index}].advantage must be finite`);
-          }
-          return advantage;
-        });
-        const mean = advantages.reduce((sum, advantage) => sum + advantage, 0) /
-          advantages.length;
-        const variance = advantages.reduce(
-          (sum, advantage) => sum + (advantage - mean) ** 2,
-          0
-        ) / advantages.length;
-        const standardDeviation = Math.sqrt(variance) || 1;
-
-        return transitions.map((transition, index) => ({
-          ...transition,
-          advantage: (advantages[index] - mean) / standardDeviation
-        }));
-      };
 
       const collectRollout = (
         config,
