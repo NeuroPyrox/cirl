@@ -399,8 +399,10 @@
     })();
 
     const mazeAiGlue = ((mazeCode) => {
-      const { size, environment } = mazeCode;
+      const { size, actions, environment } = mazeCode;
       const { coordinatesOf, move, getLegalActions } = environment;
+      const actionCount = Object.keys(actions).length;
+      const observationInputSize = size * size * 2 + actionCount;
       const validateWallGrid = (walls, rowCount, columnCount, name) => {
         if (!Array.isArray(walls) || walls.length !== rowCount) {
           throw new TypeError(`${name} must contain ${rowCount} rows`);
@@ -479,13 +481,31 @@
       };
 
       // TODO include tf input in here
-      const getObservation = (config, state) => ({
-        position: state.position,
-        goal: config.goal,
-        legalActions: getLegalActions(config.maze, state.position)
-      });
+      const getObservation = (config, state) => {
+        const cellCount = size * size;
+        const legalActionsOffset = cellCount * 2;
+        const legalActions = getLegalActions(config.maze, state.position);
+        return {
+          position: state.position,
+          goal: config.goal,
+          legalActions,
+          encodedObservation: Array.from(
+            { length: observationInputSize },
+            (_, index) => {
+              if (index < cellCount) {
+                return Number(index === state.position);
+              }
+              if (index < legalActionsOffset) {
+                return Number(index - cellCount === config.goal);
+              }
+              return Number(legalActions[index - legalActionsOffset]);
+            }
+          )
+        };
+      };
 
       return {
+        observationInputSize,
         validateConfig,
         createInitialState,
         step,
@@ -495,10 +515,14 @@
 
     const aiCode = ((mazeCode, mazeAiGlue, tf) => {
       const { size, actions, environment } = mazeCode;
-      const { validateConfig, createInitialState, step, getObservation } =
-        mazeAiGlue;
+      const {
+        observationInputSize,
+        validateConfig,
+        createInitialState,
+        step,
+        getObservation
+      } = mazeAiGlue;
       const actionCount = Object.keys(actions).length;
-      const observationInputSize = size * size * 2 + actionCount;
       const validateObservation = (observation) => {
         if (
           observation === null ||
@@ -523,24 +547,6 @@
         }
 
         return observation;
-      };
-
-      const encodeObservation = (observation) => {
-        const { position, goal, legalActions } = validateObservation(observation);
-        const cellCount = size * size;
-        const legalActionsOffset = cellCount * 2;
-        return Float32Array.from(
-          { length: observationInputSize },
-          (_, index) => {
-            if (index < cellCount) {
-              return Number(index === position);
-            }
-            if (index < legalActionsOffset) {
-              return Number(index - cellCount === goal);
-            }
-            return Number(legalActions[index - legalActionsOffset]);
-          }
-        );
       };
 
       const validateEncodedObservation = (encodedObservation, label) => {
@@ -690,13 +696,10 @@
 
         return (observation) => {
           validateObservation(observation);
-          const encodedObservation =
-            observation.encodedObservation === undefined
-              ? encodeObservation(observation)
-              : validateEncodedObservation(
-                observation.encodedObservation,
-                "observation.encodedObservation"
-              );
+          const encodedObservation = validateEncodedObservation(
+            observation.encodedObservation,
+            "observation.encodedObservation"
+          );
           return transformPrediction(
             predictTensors(model, tf, encodedObservation),
             observation.legalActions,
@@ -997,14 +1000,10 @@
 
         const { transitions } = Array.from({ length: rolloutLength }).reduce(
           (rollout, _) => {
-            const currentObservation = getObservation(
+            const observation = getObservation(
               config,
               rollout.state
             );
-            const observation = {
-              ...currentObservation,
-              encodedObservation: Array.from(encodeObservation(currentObservation))
-            };
             const decision = actor(observation);
             if (
               decision === null ||
@@ -1152,7 +1151,6 @@
         actionCount,
         observationInputSize,
         hiddenLayerSize,
-        encodeObservation,
         createActorCriticModel,
         createActor,
         createPpoTrainer,
@@ -1176,7 +1174,6 @@
         actionCount,
         observationInputSize,
         hiddenLayerSize,
-        encodeObservation,
         createActorCriticModel,
         createActor,
         createPpoTrainer,
@@ -1205,6 +1202,12 @@
           throw new Error(message);
         }
       };
+
+      const encodeForTest = ({ position, goal, legalActions }) => [
+        ...Array.from({ length: size * size }, (_, cell) => Number(cell === position)),
+        ...Array.from({ length: size * size }, (_, cell) => Number(cell === goal)),
+        ...legalActions.map(Number)
+      ];
 
       const assertThrows = (callback, ErrorType, message) => {
         try {
@@ -1828,59 +1831,6 @@
         return "Advantage, return, and normalization tests passed.";
       })();
 
-      const inputEncodingTestResult = (() => {
-        const position = cellAt(7, 12);
-        const goal = cellAt(29, 29);
-        const legalActions = [true, false, true, false];
-        const encoded = encodeObservation({ position, goal, legalActions });
-        const cellCount = size * size;
-        const legalActionsOffset = cellCount * 2;
-
-        assertTest(
-          encoded instanceof Float32Array &&
-            encoded.length === 1804 &&
-            observationInputSize === 1804,
-          "encodeObservation should return a 1,804-value Float32Array"
-        );
-        assertTest(
-          encoded[position] === 1 &&
-            encoded.slice(0, cellCount).reduce((sum, value) => sum + value, 0) === 1,
-          "encodeObservation should one-hot encode the current cell"
-        );
-        assertTest(
-          encoded[cellCount + goal] === 1 &&
-            encoded.slice(cellCount, legalActionsOffset)
-              .reduce((sum, value) => sum + value, 0) === 1,
-          "encodeObservation should one-hot encode the goal"
-        );
-        assertTest(
-          JSON.stringify(Array.from(encoded.slice(legalActionsOffset))) ===
-            JSON.stringify([1, 0, 1, 0]),
-          "encodeObservation should append the legal-action mask in action order"
-        );
-        assertThrows(
-          () => encodeObservation(null),
-          TypeError,
-          "encodeObservation should reject a missing observation"
-        );
-        assertThrows(
-          () => encodeObservation({ position, goal, legalActions: [true, false] }),
-          TypeError,
-          "encodeObservation should reject an incorrectly sized action mask"
-        );
-        assertThrows(
-          () => encodeObservation({
-            position,
-            goal,
-            legalActions: [true, false, 1, false]
-          }),
-          TypeError,
-          "encodeObservation should reject non-boolean action-mask values"
-        );
-
-        return "Input encoding tests passed.";
-      })();
-
       const actorCriticModelTestResult = (() => {
         const model = createActorCriticModel(tf);
         try {
@@ -1951,6 +1901,7 @@
           goal: cellAt(20, 25),
           legalActions: [false, true, true, false]
         };
+        observation.encodedObservation = encodeForTest(observation);
         const sampleFirstAction = createActor(mockModel, mockTf, () => 0.1);
         const firstDecision = sampleFirstAction(observation);
         const sampleSecondAction = createActor(mockModel, mockTf, () => 0.75);
@@ -2006,11 +1957,7 @@
 
         const model = createActorCriticModel(tf);
         try {
-          const actualDecision = createActor(model, tf)({
-            position: observation.position,
-            goal: observation.goal,
-            legalActions: observation.legalActions
-          });
+          const actualDecision = createActor(model, tf)(observation);
           assertTest(
             observation.legalActions[actualDecision.action] === true &&
               Number.isFinite(actualDecision.logProbability) &&
@@ -2035,7 +1982,7 @@
         };
         const observation = {
           ...observationDetails,
-          encodedObservation: Array.from(encodeObservation(observationDetails))
+          encodedObservation: encodeForTest(observationDetails)
         };
         const decision = testActor(observation);
         const weightsBeforeUpdate = testModel.getWeights().map(
@@ -2221,8 +2168,33 @@
 
         assertTest(
           Object.keys(observation).sort().join(",") ===
-            "goal,legalActions,position",
-          "getObservation should return only position, goal, and legalActions"
+            "encodedObservation,goal,legalActions,position",
+          "getObservation should return position, goal, legalActions, and encodedObservation"
+        );
+        const { encodedObservation } = observation;
+        const cellCount = size * size;
+        assertTest(
+          Array.isArray(encodedObservation) &&
+            encodedObservation.length === 1804 &&
+            observationInputSize === 1804,
+          "getObservation should return a 1,804-value encoded observation"
+        );
+        assertTest(
+          encodedObservation[position] === 1 &&
+            encodedObservation.slice(0, cellCount)
+              .reduce((sum, value) => sum + value, 0) === 1,
+          "getObservation should one-hot encode the current cell"
+        );
+        assertTest(
+          encodedObservation[cellCount + goal] === 1 &&
+            encodedObservation.slice(cellCount, cellCount * 2)
+              .reduce((sum, value) => sum + value, 0) === 1,
+          "getObservation should one-hot encode the goal"
+        );
+        assertTest(
+          JSON.stringify(encodedObservation.slice(cellCount * 2)) ===
+            "[0,0,0,0]",
+          "getObservation should append the legal-action mask in action order"
         );
         assertTest(
           observation.position === position,
@@ -2497,7 +2469,7 @@
       })();
 
       const rolloutTestMessage = await rolloutTestResult;
-      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestMessage} ${advantageTestResult} ${inputEncodingTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
+      return `${endpointTestResult} ${coordinateTestResult} ${configTestResult} ${initialStateTestResult} ${rolloutTestMessage} ${advantageTestResult} ${actorCriticModelTestResult} ${actorTestResult} ${ppoTrainerTestResult} ${actionLegalityTestResult} ${legalActionsTestResult} ${observationTestResult} ${stepTestResult} ${shortestPathTestResult} ${moveTestResult}`;
     };
 
     window.addEventListener("load", async () => {
